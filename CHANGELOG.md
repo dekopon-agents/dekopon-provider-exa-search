@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.1] - 2026-12-06
+
+- Update the SDK and test harness to Dekopon 0.106.0 and patched dependencies.
+
 ## [0.3.0] - 2026-10-04
 
 - Rebuild against the exact Dekopon 0.33.0 SDK and testkit with the restored HTTP client 1.1.0 import; Exa request and grant behavior is unchanged.
