@@ -128,3 +128,18 @@ fn real_component_uses_owner_base_and_rejects_invalid_settings()
     }
     Ok(())
 }
+
+#[test]
+fn root_help_describes_each_verb_and_shows_usage() {
+    use clap::CommandFactory;
+    let mut cmd = <<Exa as provider::Provider>::Args as CommandFactory>::command();
+    let help = cmd.render_help().to_string();
+    for verb in ["search", "contents", "answer"] {
+        let sub = cmd.find_subcommand(verb).unwrap();
+        assert!(
+            sub.get_about().is_some_and(|a| !a.to_string().is_empty()),
+            "{verb}"
+        );
+    }
+    assert!(help.contains("exa search 'QUERY'"), "{help}");
+}
