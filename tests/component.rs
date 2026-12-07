@@ -128,3 +128,25 @@ fn real_component_uses_owner_base_and_rejects_invalid_settings()
     }
     Ok(())
 }
+
+#[test]
+fn root_help_describes_each_verb_and_shows_usage() {
+    let dekopon_provider_sdk::CommandRunOutcome::Rendered {
+        stdout,
+        stderr,
+        status,
+    } = provider::command::<Exa>(&["--help".to_owned()], false)
+    else {
+        panic!("--help renders");
+    };
+    assert_eq!(status, 0);
+    assert!(stderr.is_empty(), "{stderr}");
+    for description in [
+        "Find pages for one quoted query",
+        "Read public pages by URL",
+        "Get a cited answer to one quoted question",
+    ] {
+        assert!(stdout.contains(description), "{stdout}");
+    }
+    assert!(stdout.contains("exa search 'QUERY'"), "{stdout}");
+}

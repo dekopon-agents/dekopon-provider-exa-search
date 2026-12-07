@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 #[command(
     name = "exa",
     version,
-    about = "Broker-mediated Exa search, content retrieval, and buffered answers"
+    about = "Broker-mediated Exa search, content retrieval, and buffered answers",
+    after_help = "  exa search 'QUERY' [--num-results N] [--include-domain D]   find pages; quote the whole query\n  exa search '\"exact phrase\" other words'                      a phrase inside the one query\n  exa contents URL [URL...]                                    read public pages by URL\n  exa answer 'QUESTION'                                        a cited answer\nEach unquoted word is a separate argument. `exa <verb> --help` lists every flag."
 )]
 pub struct Args {
     #[command(subcommand)]
@@ -15,8 +16,11 @@ pub struct Args {
 }
 #[derive(Subcommand)]
 enum Operation {
+    /// Find pages for one quoted query
     Search(Box<SearchArgs>),
+    /// Read public pages by URL
     Contents(Box<ContentsArgs>),
+    /// Get a cited answer to one quoted question
     Answer(Box<AnswerArgs>),
 }
 #[derive(ClapArgs)]
