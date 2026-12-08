@@ -24,6 +24,34 @@ fn response(body: Value) -> Response {
     }
 }
 #[test]
+fn date_only_published_dates_propose_and_send_unchanged() {
+    let input = proposal(
+        &[
+            "search",
+            "q",
+            "--start-published-date",
+            "2024-01-01",
+            "--end-published-date",
+            "2024-12-31",
+        ],
+        false,
+        ids::SEARCH,
+    );
+    assert_eq!(input["startPublishedDate"], "2024-01-01");
+    assert_eq!(input["endPublishedDate"], "2024-12-31");
+    let native = Native::<Exa>::new().http(HttpScript::new(
+        "api.exa.ai",
+        "POST",
+        response(json!({"results":[]})),
+    ));
+    let result = native.call(ids::SEARCH, &input.to_string());
+    assert_eq!(result.status, 0, "{}", result.stderr);
+    assert_eq!(
+        native.requests()[0].body,
+        serde_json::to_vec(&input).unwrap()
+    );
+}
+#[test]
 fn exact_request_headers_shape_and_stdout_for_all_operations() {
     for (id, input, path, body) in [
         (
@@ -178,6 +206,10 @@ fn malformed_schema_and_invalid_input_never_send() {
         (
             ids::SEARCH,
             json!({"query":"q","startPublishedDate":"2026-02-01T00:00:00Z","endPublishedDate":"2026-01-01T00:00:00Z"}),
+        ),
+        (
+            ids::SEARCH,
+            json!({"query":"q","startPublishedDate":"2026-02-01","endPublishedDate":"2026-01-01T00:00:00Z"}),
         ),
         (
             ids::SEARCH,

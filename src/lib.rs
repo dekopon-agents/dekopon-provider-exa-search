@@ -310,10 +310,15 @@ fn date_time(value: &str) -> Option<time::OffsetDateTime> {
     };
     time::OffsetDateTime::parse(&normalized, &Rfc3339).ok()
 }
+fn date_only(value: &str) -> Option<time::Date> {
+    let format = time::format_description::parse_borrowed::<3>("[year]-[month]-[day]").ok()?;
+    time::Date::parse(value, &format).ok()
+}
+fn published_date(value: &str) -> Option<time::OffsetDateTime> {
+    date_time(value).or_else(|| date_only(value).map(|date| date.midnight().assume_utc()))
+}
 fn snapshot_date(value: &str) -> bool {
-    date_time(value).is_some()
-        || time::format_description::parse_borrowed::<3>("[year]-[month]-[day]")
-            .is_ok_and(|format| time::Date::parse(value, &format).is_ok())
+    date_time(value).is_some() || date_only(value).is_some()
 }
 fn validate_options(options: &ContentsOptions) -> Result<bool, ProviderError> {
     if !within(options.livecrawl_timeout, 1, 90_000)
@@ -408,16 +413,16 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
                 || request
                     .start_published_date
                     .as_deref()
-                    .is_some_and(|v| date_time(v).is_none())
+                    .is_some_and(|v| published_date(v).is_none())
                 || request
                     .end_published_date
                     .as_deref()
-                    .is_some_and(|v| date_time(v).is_none())
+                    .is_some_and(|v| published_date(v).is_none())
                 || request
                     .start_published_date
                     .as_deref()
                     .zip(request.end_published_date.as_deref())
-                    .is_some_and(|(start, end)| date_time(start) > date_time(end))
+                    .is_some_and(|(start, end)| published_date(start) > published_date(end))
                 || input
                     .get("outputSchema")
                     .is_some_and(|schema| !schema.is_null() && !output_schema_fields_valid(schema))
