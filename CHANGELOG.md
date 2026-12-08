@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.2] - 2026-12-07
+
+- `exa --help` describes each verb and shows usage.
+- Update `serde_json` to 1.0.157 to clear RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.4.1] - 2026-12-06
 
 - Update the SDK and test harness to Dekopon 0.106.0 and patched dependencies.
