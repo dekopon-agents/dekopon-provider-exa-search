@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.3] - 2026-12-08
+
+- exa search accepts date-only --start-published-date and --end-published-date values such as 2024-01-01, as Exa's own SDKs send them.
+
 ## [0.4.2] - 2026-12-07
 
 - `exa --help` describes each verb and shows usage.
