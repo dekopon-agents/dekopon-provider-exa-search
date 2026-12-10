@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.0] - 2026-12-09
+
+- Embed the `exa-search-with-highlights` skill for bounded search excerpts, selective page reads, and narrow cited answers. Command defaults and grants are unchanged.
+
 ## [0.4.3] - 2026-12-08
 
 - exa search accepts date-only --start-published-date and --end-published-date values such as 2024-01-01, as Exa's own SDKs send them.
