@@ -2,6 +2,8 @@
 mod commands;
 mod models;
 
+dekopon_provider_sdk::skills!("exa-search-with-highlights/SKILL.md");
+
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
     self, Capability, Code, Failure, Header, Http, HttpError, Proposal, Provider, Request,
