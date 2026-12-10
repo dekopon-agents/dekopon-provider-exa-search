@@ -458,6 +458,52 @@ fn manifest_is_closed_and_cli_remains_narrow() {
 }
 
 #[test]
+fn skill_recipes_request_one_bounded_evidence_view() {
+    assert_eq!(
+        proposal(
+            &[
+                "search",
+                "PostgreSQL 18 release notes about skip scans",
+                "--type",
+                "auto",
+                "--num-results",
+                "4",
+                "--contents-json",
+                r#"{"highlights":{"maxCharacters":750}}"#,
+            ],
+            false,
+            ids::SEARCH,
+        ),
+        json!({
+            "query": "PostgreSQL 18 release notes about skip scans",
+            "type": "auto",
+            "numResults": 4,
+            "contents": {"highlights": {"maxCharacters": 750}},
+        }),
+    );
+    assert_eq!(
+        proposal(
+            &[
+                "contents",
+                "https://www.postgresql.org/docs/18/release-18.html",
+                "--contents-json",
+                r#"{"highlights":{"query":"B-tree skip scan requirements and limitations","maxCharacters":750}}"#,
+            ],
+            false,
+            ids::CONTENTS,
+        ),
+        json!({
+            "urls": ["https://www.postgresql.org/docs/18/release-18.html"],
+            "highlights": {"query": "B-tree skip scan requirements and limitations", "maxCharacters": 750},
+        }),
+    );
+    assert_eq!(
+        proposal(&["answer", "QUESTION"], false, ids::ANSWER),
+        json!({"query": "QUESTION"}),
+    );
+}
+
+#[test]
 fn malformed_owner_settings_fail_before_any_request() {
     for settings in [
         json!({"baseUrl":"https://example.test?query=1"}),
