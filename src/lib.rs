@@ -10,7 +10,7 @@ use dekopon_provider_sdk::provider::{
     Response, Settings, Stdout, Usage, method,
 };
 use dekopon_provider_sdk::{EffectKind, RiskLevel};
-use models::{BoolOr, ContentsOptions, StringOrList};
+use models::{AnswerModel, BoolOr, ContentsOptions, SearchType, StringOrList};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,21 +55,36 @@ impl Provider for Exa {
 }
 
 #[derive(Debug)]
+enum ArgumentError {
+    SearchQuery,
+    SearchType,
+    NumResults,
+    ContentsSource,
+    MixedSources,
+    Question,
+    AnswerModel,
+}
+
+#[derive(Debug)]
 pub struct ProviderError {
     code: Code,
     message: &'static str,
+    // Only command proposals surface argument guidance. Invocation keeps its generic failure.
+    arguments: Vec<ArgumentError>,
 }
 impl ProviderError {
     fn new(code: &'static str, message: &'static str) -> Self {
         Self {
             code: Code::new(code),
             message,
+            arguments: Vec::new(),
         }
     }
     fn usage(message: &'static str) -> Self {
         Self {
             code: Code::USAGE,
             message,
+            arguments: Vec::new(),
         }
     }
 }
@@ -178,7 +193,7 @@ fn input_schema(id: &str) -> Value {
                 "moderation": {"type":["boolean","null"]},
                 "contents": {"type":["object","null"]},
                 "additionalQueries": {"type":["array","null"]},
-                "type": {"enum":["instant","fast","auto","deep-lite","deep","deep-reasoning",null]},
+                "type": {"enum": SearchType::NAMES.iter().copied().map(Some).chain([None]).collect::<Vec<_>>()},
                 "category": {"type":["string","null"]},
                 "userLocation": {"type":["string","null"]},
                 "compliance": {"enum":["hipaa",null]},
@@ -208,7 +223,7 @@ fn input_schema(id: &str) -> Value {
             json!({
                 "query":{"type":"string","minLength":1},
                 "text":{"type":"boolean"},
-                "model":{"enum":["exa","exa-pro","exa-research","exa-fast"]},
+                "model":{"enum":AnswerModel::NAMES},
                 "systemPrompt":{"type":"string"},
                 "userLocation":{"type":["string","null"]},
                 "outputSchema":{"type":"object"}
@@ -283,6 +298,16 @@ fn invalid() -> ProviderError {
         "invalid-input",
         "input does not match the Exa operation contract",
     )
+}
+fn check_arguments(arguments: Vec<ArgumentError>) -> Result<(), ProviderError> {
+    if arguments.is_empty() {
+        Ok(())
+    } else {
+        Err(ProviderError {
+            arguments,
+            ..invalid()
+        })
+    }
 }
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, ProviderError> {
     serde_json::from_value(value.clone()).map_err(|_| invalid())
@@ -391,18 +416,30 @@ fn output_schema_fields_valid(schema: &Value) -> bool {
 
 /// Returns whether the request requires Exa's fixed dynamic-highlights beta header.
 fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
-    if !input.is_object() {
+    let Some(fields) = input.as_object() else {
         return Err(invalid());
-    }
+    };
+    let mut errors = Vec::new();
     match id {
         ids::SEARCH => {
             let request: models::Search = decode(input)?;
-            if !nonempty(&request.query)
-                || !within(request.num_results, 1, 100)
-                || request
-                    .include_domains
-                    .as_ref()
-                    .is_some_and(|v| !strings(v, 0, 1200, usize::MAX))
+            if !nonempty(&request.query) {
+                errors.push(ArgumentError::SearchQuery);
+            }
+            if matches!(request.search_type, Some(SearchType::Unknown)) {
+                errors.push(ArgumentError::SearchType);
+            }
+            if request
+                .num_results
+                .is_some_and(|n| !matches!(n.as_u64(), Some(1..=100)))
+            {
+                errors.push(ArgumentError::NumResults);
+            }
+            check_arguments(errors)?;
+            if request
+                .include_domains
+                .as_ref()
+                .is_some_and(|v| !strings(v, 0, 1200, usize::MAX))
                 || request
                     .exclude_domains
                     .as_ref()
@@ -432,11 +469,7 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
                 || request.additional_queries.is_some()
                     && !matches!(
                         request.search_type,
-                        Some(
-                            models::SearchType::DeepLite
-                                | models::SearchType::Deep
-                                | models::SearchType::DeepReasoning
-                        )
+                        Some(SearchType::DeepLite | SearchType::Deep | SearchType::DeepReasoning)
                     )
                 || matches!(request.category.as_deref(), Some("people" | "company"))
                     && (request.start_published_date.is_some()
@@ -452,9 +485,13 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
         }
         ids::CONTENTS => {
             let request: models::Contents = decode(input)?;
-            let fields = input.as_object().expect("object checked");
-            if fields.contains_key("ids") == fields.contains_key("urls")
-                || fields.get("ids").is_some_and(Value::is_null)
+            match (fields.contains_key("ids"), fields.contains_key("urls")) {
+                (false, false) => errors.push(ArgumentError::ContentsSource),
+                (true, true) => errors.push(ArgumentError::MixedSources),
+                _ => {}
+            }
+            check_arguments(errors)?;
+            if fields.get("ids").is_some_and(Value::is_null)
                 || fields.get("urls").is_some_and(Value::is_null)
                 || request
                     .ids
@@ -476,8 +513,14 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
         }
         ids::ANSWER => {
             let request: models::Answer = decode(input)?;
-            if !nonempty(&request.query)
-                || request.stream.is_some_and(|v| v)
+            if !nonempty(&request.query) {
+                errors.push(ArgumentError::Question);
+            }
+            if matches!(request.model, Some(AnswerModel::Unknown)) {
+                errors.push(ArgumentError::AnswerModel);
+            }
+            check_arguments(errors)?;
+            if request.stream.is_some_and(|v| v)
                 || !country(request.user_location.as_deref())
                 || input.get("outputSchema").is_some_and(|schema| {
                     !schema.is_object() || !output_schema_fields_valid(schema)

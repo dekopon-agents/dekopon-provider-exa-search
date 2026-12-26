@@ -7,15 +7,34 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+// Keep unknown spellings distinguishable until validation can report all bad arguments.
+macro_rules! modes {
+    ($name:ident { $first:ident => $wire:literal, $($variant:ident => $value:literal),+ $(,)? }) => {
+        #[derive(Deserialize)]
+        pub(crate) enum $name {
+            #[serde(rename = $wire)]
+            $first,
+            $(#[serde(rename = $value)] $variant,)+
+            #[serde(other)]
+            Unknown,
+        }
+        impl $name {
+            pub const NAMES: &[&str] = &[$wire, $($value),+];
+            pub const CHOICES: &str = concat!($wire, $(", ", $value),+);
+        }
+    };
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Search {
+    #[serde(default)]
     pub query: String,
     pub include_domains: Option<Vec<String>>,
     pub exclude_domains: Option<Vec<String>>,
     pub start_published_date: Option<String>,
     pub end_published_date: Option<String>,
-    pub num_results: Option<u32>,
+    pub num_results: Option<Value>,
     pub moderation: Option<bool>,
     pub contents: Option<ContentsOptions>,
     pub additional_queries: Option<Vec<String>>,
@@ -28,16 +47,14 @@ pub(crate) struct Search {
     pub system_prompt: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum SearchType {
-    Instant,
-    Fast,
-    Auto,
-    DeepLite,
-    Deep,
-    DeepReasoning,
-}
+modes!(SearchType {
+    Instant => "instant",
+    Fast => "fast",
+    Auto => "auto",
+    DeepLite => "deep-lite",
+    Deep => "deep",
+    DeepReasoning => "deep-reasoning",
+});
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -165,6 +182,7 @@ pub(crate) struct ExtrasOptions {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Answer {
+    #[serde(default)]
     pub query: String,
     pub stream: Option<bool>,
     pub text: Option<bool>,
@@ -187,11 +205,9 @@ pub(crate) struct AnswerOutputSchema {
     pub extensions: serde_json::Map<String, Value>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum AnswerModel {
-    Exa,
-    ExaPro,
-    ExaResearch,
-    ExaFast,
-}
+modes!(AnswerModel {
+    Exa => "exa",
+    ExaPro => "exa-pro",
+    ExaResearch => "exa-research",
+    ExaFast => "exa-fast",
+});

@@ -1,4 +1,8 @@
-use crate::{Answer, Contents, Exa, OperationInput, Search, expand_schema_strings, ids, validate};
+use crate::{
+    Answer, ArgumentError, Contents, Exa, OperationInput, Search, expand_schema_strings, ids,
+    models::{AnswerModel, SearchType},
+    validate,
+};
 use clap::{Args as ClapArgs, Parser, Subcommand};
 use dekopon_provider_sdk::provider::{Proposal, Usage};
 use serde_json::{Map, Value, json};
@@ -24,6 +28,9 @@ enum Operation {
     Answer(Box<AnswerArgs>),
 }
 #[derive(ClapArgs)]
+#[command(
+    after_help = "Example: exa search 'red apple' --type auto --num-results 3\nEach invocation makes one billable Exa request."
+)]
 struct SearchArgs {
     query: Option<String>,
     #[arg(long)]
@@ -36,10 +43,14 @@ struct SearchArgs {
     exclude_domain: Vec<String>,
     #[arg(long)]
     additional_query: Vec<String>,
-    #[arg(long)]
+    #[arg(long, help = SearchType::CHOICES)]
     r#type: Option<String>,
-    #[arg(long)]
-    num_results: Option<i64>,
+    #[arg(
+        long,
+        allow_negative_numbers = true,
+        help = "Number of results (1 to 100)"
+    )]
+    num_results: Option<String>,
     #[arg(long)]
     start_published_date: Option<String>,
     #[arg(long)]
@@ -71,13 +82,16 @@ struct ContentsArgs {
     extraction: Extraction,
 }
 #[derive(ClapArgs)]
+#[command(
+    after_help = "Example: exa answer 'Why are apples red?' --model exa-fast\nEach invocation makes one billable Exa request."
+)]
 struct AnswerArgs {
     query: Option<String>,
     #[arg(long)]
     input_json: Option<String>,
     #[arg(long)]
     text: bool,
-    #[arg(long)]
+    #[arg(long, help = AnswerModel::CHOICES)]
     model: Option<String>,
     #[arg(long)]
     system_prompt: Option<String>,
@@ -199,6 +213,22 @@ fn input_json(
         serde_json::from_str(&text).map_err(|_| usage("--input-json requires valid JSON"))?,
     ))
 }
+impl ArgumentError {
+    fn message(self) -> String {
+        match self {
+            Self::SearchQuery => "Supply a search query or use --input-json.".into(),
+            Self::SearchType => format!("--type accepts {}.", SearchType::CHOICES),
+            Self::NumResults => "--num-results accepts integers from 1 to 100.".into(),
+            Self::ContentsSource => {
+                "Supply URLs or --id values separately, or use --input-json.".into()
+            }
+            Self::MixedSources => "Use URLs or --id values, not both.".into(),
+            Self::Question => "Supply a question or use --input-json.".into(),
+            Self::AnswerModel => format!("--model accepts {}.", AnswerModel::CHOICES),
+        }
+    }
+}
+
 fn checked(id: &str, input: &Value) -> Result<(), Usage> {
     if input == &json!({"stdin_json":true}) {
         return Ok(());
@@ -206,8 +236,20 @@ fn checked(id: &str, input: &Value) -> Result<(), Usage> {
     let mut expanded = input.clone();
     expand_schema_strings(id, &mut expanded)
         .and_then(|()| validate(id, &expanded))
-        .map_err(|_| usage("input does not match the Exa operation contract"))?;
-    Ok(())
+        .map(|_| ())
+        .map_err(|error| {
+            if error.arguments.is_empty() {
+                return usage(error.message);
+            }
+            Usage::new(
+                error
+                    .arguments
+                    .into_iter()
+                    .map(ArgumentError::message)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
 }
 pub fn propose(args: Args, stdin_piped: bool) -> Result<Proposal<Exa>, Usage> {
     match args.operation {
@@ -236,7 +278,14 @@ pub fn propose(args: Args, stdin_piped: bool) -> Result<Proposal<Exa>, Usage> {
                 list(&mut map, "excludeDomains", a.exclude_domain);
                 list(&mut map, "additionalQueries", a.additional_query);
                 put(&mut map, "type", a.r#type);
-                put(&mut map, "numResults", a.num_results);
+                // Let validation report malformed counts without clap echoing the raw argument.
+                if let Some(raw) = a.num_results {
+                    let count = match raw.parse::<i64>() {
+                        Ok(n) => Value::from(n),
+                        Err(_) => Value::String(raw),
+                    };
+                    map.insert("numResults".into(), count);
+                }
                 put(&mut map, "startPublishedDate", a.start_published_date);
                 put(&mut map, "endPublishedDate", a.end_published_date);
                 put(&mut map, "category", a.category);
