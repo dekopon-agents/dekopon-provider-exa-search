@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0] - 2026-12-26
+
+- ci: run for the merge queue (#20)
+- ci: report component size; update wasmtime to 50.0.5 (#21)
+- Explain rejected Exa arguments and list valid modes in verb help (#23)
+- Release from main, without a pull request (#22)
+
 ## [0.5.0] - 2026-12-09
 
 - Embed the `exa-search-with-highlights` skill for bounded search excerpts, selective page reads, and narrow cited answers. Command defaults and grants are unchanged.
