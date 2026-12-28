@@ -13,7 +13,7 @@ use dekopon_provider_sdk::{EffectKind, RiskLevel};
 use models::{AnswerModel, BoolOr, ContentsOptions, SearchType, StringOrList};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     fmt,
     io::{Read, Write},
@@ -116,24 +116,29 @@ impl<T> OperationInput<T> {
     }
 }
 macro_rules! schema_for {
-    ($type:ident, $id:expr) => {
+    ($type:ident, $properties:ident) => {
         impl schemars::JsonSchema for OperationInput<$type> {
             fn schema_name() -> std::borrow::Cow<'static, str> {
                 stringify!($type).into()
             }
             fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-                schema($id)
+                input_schema($properties())
             }
         }
     };
 }
-fn schema(id: &str) -> schemars::Schema {
-    let value = input_schema(id);
-    schemars::Schema::from(value.as_object().expect("static schema").clone())
+schema_for!(Search, search_properties);
+schema_for!(Contents, contents_properties);
+schema_for!(Answer, answer_properties);
+
+fn input_schema(mut fields: Map<String, Value>) -> schemars::Schema {
+    fields.insert("stdin_json".into(), json!({"type":"boolean"}));
+    // A marker-only proposal cannot contain a query. Expanded inputs still validate it.
+    schemars::json_schema!({
+        "type":"object", "properties":fields, "required":[], "additionalProperties":false
+    })
 }
-schema_for!(Search, ids::SEARCH);
-schema_for!(Contents, ids::CONTENTS);
-schema_for!(Answer, ids::ANSWER);
+
 macro_rules! operation {
     ($type:ident, $name:literal, $description:literal, $id:expr) => {
         impl Capability for $type {
@@ -180,66 +185,58 @@ mod export {
     dekopon_provider_sdk::export!(super::Exa);
 }
 
-fn input_schema(id: &str) -> Value {
-    let (properties, required) = match id {
-        ids::SEARCH => (
-            json!({
-                "query": {"type":"string","minLength":1},
-                "includeDomains": {"type":["array","null"],"items":{"type":"string"}},
-                "excludeDomains": {"type":["array","null"],"items":{"type":"string"}},
-                "startPublishedDate": {"type":["string","null"]},
-                "endPublishedDate": {"type":["string","null"]},
-                "numResults": {"type":["integer","null"],"minimum":1,"maximum":100},
-                "moderation": {"type":["boolean","null"]},
-                "contents": {"type":["object","null"]},
-                "additionalQueries": {"type":["array","null"]},
-                "type": {"enum": SearchType::NAMES.iter().copied().map(Some).chain([None]).collect::<Vec<_>>()},
-                "category": {"type":["string","null"]},
-                "userLocation": {"type":["string","null"]},
-                "compliance": {"enum":["hipaa",null]},
-                "outputSchema": {"type":["object","null"]},
-                "systemPrompt": {"type":["string","null"]}
-            }),
-            vec!["query"],
-        ),
-        ids::CONTENTS => (
-            json!({
-                "ids":{"type":"array","minItems":1,"maxItems":100},
-                "urls":{"type":"array","minItems":1,"maxItems":100},
-                "compliance":{"enum":["hipaa",null]},
-                "text":{"type":["boolean","object","null"]},
-                "highlights":{"type":["boolean","object","null"]},
-                "summary":{"type":["object","null"]},
-                "extras":{"type":["object","null"]},
-                "livecrawlTimeout":{"type":["integer","null"]},
-                "maxAgeHours":{"type":["integer","null"]},
-                "snapshotAsOf":{"type":["string","null"]},
-                "subpages":{"type":["integer","null"]},
-                "subpageTarget":{"type":["string","array","null"]}
-            }),
-            vec![],
-        ),
-        ids::ANSWER => (
-            json!({
-                "query":{"type":"string","minLength":1},
-                "text":{"type":"boolean"},
-                "model":{"enum":AnswerModel::NAMES},
-                "systemPrompt":{"type":"string"},
-                "userLocation":{"type":["string","null"]},
-                "outputSchema":{"type":"object"}
-            }),
-            vec!["query"],
-        ),
-        _ => unreachable!("manifest uses fixed IDs"),
+// Keep property sets as maps so they can be nested or extended directly.
+macro_rules! properties {
+    ($($name:literal : $shape:tt),+ $(,)?) => {
+        Map::from_iter([$(($name.into(), json!($shape))),+])
     };
-    let mut schema = json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false});
-    let fields = schema["properties"].as_object_mut().expect("static fields");
-    fields.insert("stdin_json".into(), json!({"type":"boolean"}));
-    // A marker-only proposal cannot contain a query; all expanded inputs still validate it.
-    if id != ids::CONTENTS {
-        schema["required"] = json!([]);
+}
+
+fn search_properties() -> Map<String, Value> {
+    let contents = json!({
+        "type":"object", "properties":extraction_properties(), "additionalProperties":false
+    });
+    properties! {
+        "query": {"type":"string","minLength":1},
+        "includeDomains": {"type":["array","null"],"items":{"type":"string"}},
+        "excludeDomains": {"type":["array","null"],"items":{"type":"string"}},
+        "startPublishedDate": {"type":["string","null"]},
+        "endPublishedDate": {"type":["string","null"]},
+        "numResults": {"type":["integer","null"],"minimum":1,"maximum":100},
+        "moderation": {"type":["boolean","null"]},
+        "contents": {"anyOf":[contents,{"type":"null"}]},
+        "additionalQueries": {"type":["array","null"]},
+        "type": {"enum": SearchType::NAMES.iter().copied().map(Some).chain([None]).collect::<Vec<_>>()},
+        "category": {"type":["string","null"]},
+        "userLocation": {"type":["string","null"]},
+        "compliance": {"enum":["hipaa",null]},
+        "outputSchema": {"type":["string","null"],"maxLength":65536},
+        "systemPrompt": {"type":["string","null"]}
     }
-    let fields = schema["properties"].as_object_mut().expect("static fields");
+}
+
+fn contents_properties() -> Map<String, Value> {
+    let mut fields = extraction_properties();
+    fields.extend(properties! {
+        "ids":{"type":"array","minItems":1,"maxItems":100},
+        "urls":{"type":"array","minItems":1,"maxItems":100},
+        "compliance":{"enum":["hipaa",null]}
+    });
+    fields
+}
+
+fn answer_properties() -> Map<String, Value> {
+    properties! {
+        "query":{"type":"string","minLength":1},
+        "text":{"type":"boolean"},
+        "model":{"enum":AnswerModel::NAMES},
+        "systemPrompt":{"type":"string"},
+        "userLocation":{"type":["string","null"]},
+        "outputSchema":{"type":"string","maxLength":65536}
+    }
+}
+
+fn extraction_properties() -> Map<String, Value> {
     let object =
         |props: Value| json!({"type":"object","properties":props,"additionalProperties":false});
     let nullable = |shape: Value| json!({"anyOf":[shape,{"type":"null"}]});
@@ -260,37 +257,15 @@ fn input_schema(id: &str) -> Value {
         "richImageLinks":{"type":"integer"}, "richLinks":{"type":"integer"},
         "codeBlocks":{"type":"integer"}
     }));
-    let options = object(json!({
+    properties! {
         "text":{"anyOf":[{"type":"boolean"},text,{"type":"null"}]},
         "highlights":{"anyOf":[{"type":"boolean"},highlights,{"type":"null"}]},
-        "summary":nullable(summary),"extras":nullable(extras),
+        "summary":(nullable(summary)),"extras":(nullable(extras)),
         "livecrawlTimeout":{"type":["integer","null"]},
         "maxAgeHours":{"type":["integer","null"]},
         "snapshotAsOf":string_null,"subpages":{"type":["integer","null"]},
         "subpageTarget":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}},{"type":"null"}]}
-    }));
-    match id {
-        ids::SEARCH => {
-            fields.insert("contents".into(), nullable(options));
-            fields.insert(
-                "outputSchema".into(),
-                json!({"type":["string","null"],"maxLength":65536}),
-            );
-        }
-        ids::CONTENTS => {
-            for (key, shape) in options["properties"].as_object().expect("options").iter() {
-                fields.insert(key.clone(), shape.clone());
-            }
-        }
-        ids::ANSWER => {
-            fields.insert(
-                "outputSchema".into(),
-                json!({"type":"string","maxLength":65536}),
-            );
-        }
-        _ => unreachable!(),
     }
-    schema
 }
 
 fn invalid() -> ProviderError {
@@ -504,12 +479,11 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
             {
                 return Err(invalid());
             }
-            let mut options = input.clone();
-            let object = options.as_object_mut().expect("object checked");
-            object.remove("ids");
-            object.remove("urls");
-            object.remove("compliance");
-            validate_options(&decode::<ContentsOptions>(&options)?)
+            let mut options = fields.clone();
+            options.remove("ids");
+            options.remove("urls");
+            options.remove("compliance");
+            validate_options(&decode::<ContentsOptions>(&Value::Object(options))?)
         }
         ids::ANSWER => {
             let request: models::Answer = decode(input)?;
