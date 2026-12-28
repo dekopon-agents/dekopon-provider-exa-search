@@ -1,10 +1,11 @@
 use crate::{
     Answer, ArgumentError, Contents, Exa, OperationInput, Search, expand_schema_strings, ids,
-    models::{AnswerModel, SearchType},
+    models::{AnswerModel, ContentsOptions, SearchType},
     validate,
 };
 use clap::{Args as ClapArgs, Parser, Subcommand};
 use dekopon_provider_sdk::provider::{Proposal, Usage};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 #[derive(Parser)]
@@ -154,12 +155,10 @@ fn extraction(map: &mut Map<String, Value>, args: Extraction, nested: bool) -> R
         }
         let value: Value =
             serde_json::from_str(&text).map_err(|_| usage("expected valid contents JSON"))?;
-        if !value.is_object()
-            || serde_json::from_value::<crate::models::ContentsOptions>(value.clone()).is_err()
-        {
-            return Err(usage("--contents-json accepts contents options only"));
-        }
-        options = value.as_object().expect("checked object").clone();
+        options = match value {
+            Value::Object(fields) if ContentsOptions::deserialize(&fields).is_ok() => fields,
+            _ => return Err(usage("--contents-json accepts contents options only")),
+        };
         // Preserve --contents-json's object syntax while the typed proposal uses a string leaf.
         if let Some(schema) = options.get_mut("summary").and_then(|v| v.get_mut("schema"))
             && !schema.is_null()

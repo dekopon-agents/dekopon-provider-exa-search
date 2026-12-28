@@ -310,6 +310,40 @@ fn malformed_schema_and_invalid_input_never_send() {
     }
 }
 #[test]
+fn contents_json_preserves_options_and_expands_summary_on_the_wire() {
+    let schema = json!({"properties":{"items":{"type":"array"}}});
+    let options = json!({"text":true,"highlights":null,"summary":{"schema":schema}});
+    let mut encoded = options.clone();
+    encoded["summary"]["schema"] = Value::String(schema.to_string());
+    let text = options.to_string();
+    for (id, args, expected, wire) in [
+        (
+            ids::SEARCH,
+            vec!["search", "q", "--contents-json", &text],
+            json!({"query":"q","contents":encoded}),
+            json!({"query":"q","contents":options}),
+        ),
+        (
+            ids::CONTENTS,
+            vec!["contents", "--id", "doc", "--contents-json", &text],
+            json!({"ids":["doc"],"text":true,"highlights":null,"summary":{"schema":schema.to_string()}}),
+            json!({"ids":["doc"],"text":true,"highlights":null,"summary":{"schema":schema}}),
+        ),
+    ] {
+        let input = proposal(&args, false, id);
+        assert_eq!(input, expected);
+        let native = Native::<Exa>::new().http(HttpScript::new(
+            "api.exa.ai",
+            "POST",
+            response(json!({"results":[]})),
+        ));
+        let result = native.call(id, &input.to_string());
+        assert_eq!(result.status, 0, "{}", result.stderr);
+        assert_eq!(native.requests().len(), 1);
+        assert_eq!(native.requests()[0].body, wire.to_string().as_bytes());
+    }
+}
+#[test]
 fn nullable_summary_schema_preserves_exact_exa_request() {
     for (id, input, args) in [
         (

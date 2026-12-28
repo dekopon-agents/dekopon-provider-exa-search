@@ -5,15 +5,17 @@ use dekopon_provider_sdk_testkit::{Harness, conformance};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-fn component() -> PathBuf {
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn component() -> TestResult<PathBuf> {
     std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("build component and set DEKOPON_PROVIDER_COMPONENT")
-        .into()
+        .map(PathBuf::from)
+        .ok_or_else(|| "build component and set DEKOPON_PROVIDER_COMPONENT".into())
 }
 
 #[test]
 fn real_component_conforms_and_denies_ungranted_http() -> Result<(), Box<dyn std::error::Error>> {
-    let path = component();
+    let path = component()?;
     conformance::<Exa>(&path)?;
     let manifest = provider::manifest::<Exa>()?;
     assert_eq!(
@@ -76,7 +78,7 @@ fn real_component_uses_owner_base_and_rejects_invalid_settings()
         json!({"baseUrl":null}),
         json!({"unknown":true}),
     ] {
-        let run = Harness::<Exa>::get(component())
+        let run = Harness::<Exa>::get(component()?)
             .settings(settings)
             .call("exa.search", json!({"query":"orchards"}))?;
         assert_ne!(run.status, 0);
@@ -106,7 +108,7 @@ fn real_component_uses_owner_base_and_rejects_invalid_settings()
             json!({"answer":"synthetic"}),
         ),
     ] {
-        let owner = Harness::<Exa>::get(component()).http(HttpScript::new(
+        let owner = Harness::<Exa>::get(component()?).http(HttpScript::new(
             "localhost",
             "POST",
             Response {
@@ -158,44 +160,45 @@ fn command(args: &[&str]) -> CommandRunOutcome {
     )
 }
 
-fn refused(args: &[&str], reason: &str) {
+fn refused(args: &[&str], reason: &str) -> TestResult {
     let CommandRunOutcome::Failed { error } = command(args) else {
-        panic!("expected usage failure for {args:?}");
+        return Err(format!("expected usage failure for {args:?}").into());
     };
     assert_eq!(error.code, "usage");
     assert_eq!(error.message, reason);
     assert!(error.message.len() <= 256);
+    Ok(())
 }
 
 // The SDK command has no HTTP handle. Exercise the same body at invocation too.
-fn rejected(args: &[&str], body: Value, reason: &str) {
-    refused(args, reason);
-    let verb = args[0];
-    refused(&[verb, "--input-json", &body.to_string()], reason);
-    let run = Harness::<Exa>::get(component())
-        .call(&format!("exa.{verb}"), body)
-        .unwrap();
+fn rejected(args: &[&str], body: Value, reason: &str) -> TestResult {
+    refused(args, reason)?;
+    let verb = args.first().ok_or("missing test verb")?;
+    refused(&[verb, "--input-json", &body.to_string()], reason)?;
+    let run = Harness::<Exa>::get(component()?).call(&format!("exa.{verb}"), body)?;
     assert_ne!(run.status, 0);
     assert!(run.stdout.is_empty());
     assert!(run.http_calls.is_empty());
+    Ok(())
 }
 
-fn proposed(args: &[&str], expected: &str, body: Value) {
+fn proposed(args: &[&str], expected: &str, body: Value) -> TestResult {
     let CommandRunOutcome::Proposed {
         capability,
         input,
         secret_use,
     } = command(args)
     else {
-        panic!("expected proposal for {args:?}");
+        return Err(format!("expected proposal for {args:?}").into());
     };
     assert_eq!(capability.as_str(), expected);
     assert_eq!(input, body);
     assert!(secret_use.is_none());
+    Ok(())
 }
 
 #[test]
-fn missing_input_explains_positional_and_json_forms() {
+fn missing_input_explains_positional_and_json_forms() -> TestResult {
     for (verb, reason, body) in [
         (
             "search",
@@ -213,54 +216,57 @@ fn missing_input_explains_positional_and_json_forms() {
             json!({"query":"why?","model":"exa-fast"}),
         ),
     ] {
-        rejected(&[verb], json!({}), reason);
+        rejected(&[verb], json!({}), reason)?;
         proposed(
             &[verb, "--input-json", &body.to_string()],
             &format!("exa.{verb}"),
             body,
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[test]
-fn contents_accepts_urls_and_ids_separately() {
+fn contents_accepts_urls_and_ids_separately() -> TestResult {
     let url = "https://example.org/private";
     let reason = "Use URLs or --id values, not both.";
     let mixed = json!({"urls":[url],"ids":["doc"]});
-    rejected(&["contents", url, "--id", "doc"], mixed, reason);
-    proposed(&["contents", url], "exa.contents", json!({"urls":[url]}));
+    rejected(&["contents", url, "--id", "doc"], mixed, reason)?;
+    proposed(&["contents", url], "exa.contents", json!({"urls":[url]}))?;
     proposed(
         &["contents", "--id", "doc"],
         "exa.contents",
         json!({"ids":["doc"]}),
-    );
+    )?;
+    Ok(())
 }
 
 #[test]
-fn search_explains_result_limits_and_preserves_endpoints() {
+fn search_explains_result_limits_and_preserves_endpoints() -> TestResult {
     let reason = "--num-results accepts integers from 1 to 100.";
     for count in [0, 101, -1] {
         rejected(
             &["search", "red apple", "--num-results", &count.to_string()],
             json!({"query":"red apple","numResults":count}),
             reason,
-        );
+        )?;
     }
     refused(
         &["search", "red apple", "--num-results", &"x".repeat(4096)],
         reason,
-    );
+    )?;
     for count in [1, 100] {
         proposed(
             &["search", "red apple", "--num-results", &count.to_string()],
             "exa.search",
             json!({"query":"red apple","numResults":count}),
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[test]
-fn mode_refusals_and_help_list_the_choices_that_propose() {
+fn mode_refusals_and_help_list_the_choices_that_propose() -> TestResult {
     for (verb, flag, query, bad, modes) in [
         (
             "search",
@@ -283,10 +289,10 @@ fn mode_refusals_and_help_list_the_choices_that_propose() {
             &[verb, query, flag, bad],
             json!({"query":query,field:bad}),
             &reason,
-        );
+        )?;
         let body =
             json!({"query":query,field:"private".repeat(1024),"systemPrompt":"private body"});
-        refused(&[verb, "--input-json", &body.to_string()], &reason);
+        refused(&[verb, "--input-json", &body.to_string()], &reason)?;
 
         let CommandRunOutcome::Rendered {
             stdout,
@@ -304,15 +310,42 @@ fn mode_refusals_and_help_list_the_choices_that_propose() {
                 &[verb, query, flag, mode],
                 &format!("exa.{verb}"),
                 json!({"query":query,field:mode}),
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 #[test]
-fn search_reports_all_argument_errors_together() {
+fn search_reports_all_argument_errors_together() -> TestResult {
     refused(
         &["search", "--type", "neural", "--num-results", "0"],
         "Supply a search query or use --input-json. --type accepts instant, fast, auto, deep-lite, deep, deep-reasoning. --num-results accepts integers from 1 to 100.",
-    );
+    )?;
+    Ok(())
+}
+
+#[test]
+fn contents_json_requires_an_options_object() -> TestResult {
+    for (verb, input) in [("search", "q"), ("contents", "https://example.org")] {
+        for value in [
+            "null",
+            "true",
+            "1",
+            r#""text""#,
+            "[]",
+            r#"{"ids":["doc"]}"#,
+            r#"{"summary":{"schema":[]}}"#,
+        ] {
+            refused(
+                &[verb, input, "--contents-json", value],
+                "--contents-json accepts contents options only",
+            )?;
+        }
+        refused(
+            &[verb, input, "--contents-json", "{"],
+            "expected valid contents JSON",
+        )?;
+    }
+    Ok(())
 }
