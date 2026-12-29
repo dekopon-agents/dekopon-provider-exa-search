@@ -1,0 +1,34 @@
+apiVersion: dekopon.dev/brokerd/v1alpha1
+socketPath: broker.sock
+strict: true
+providerSet: {lockPath: cache/providers.lock.yaml, storePath: cache/store}
+policiesPath: policies.cedar
+secretMapPath: secret-map.json
+
+identities:
+  - uid: 1001
+    principal: gateway
+    actor: {type: service, principal: gateway}
+    attestor:
+      namespaces: ["drn:slack:user:t00000000:*"]
+principals:
+  researcher:
+    subjects: [drn:slack:user:t00000000:u00000000]
+agents:
+  reader:
+    credentials:
+      exa:
+        default: [drn:secret:exa/api-key]
+
+capabilities:
+  exa:
+    constraints:
+      timeoutMs: 15000
+      http:
+        allowedHosts: [api.exa.ai]
+        allowedMethods: [POST]
+        maxRequests: 1
+        maxRequestBytes: 65536
+        maxResponseBytes: 1048576
+    capabilities:
+      exa.search: {}

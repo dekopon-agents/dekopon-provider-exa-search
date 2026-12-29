@@ -1,0 +1,6 @@
+{
+  "apiVersion": "dekopon.dev/provider-set/v1alpha1",
+  "providers": [{
+    "source": "ghcr.io/dekopon-agents/provider-exa-search@sha256:4bf148e0e924941207e5c643f9bd35cffe1f694739c25baccfe08da184d32887"
+  }]
+}

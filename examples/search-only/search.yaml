@@ -1,0 +1,12 @@
+apiVersion: dekopon.dev/workflow/v1alpha1
+kind: EssentialWorkflows
+agent: reader
+subject: drn:slack:user:t00000000:u00000000
+via: gateway
+scope: {transport: example, transportKind: slack, conversation: directMessage}
+workflows:
+  exa:
+    - step: search
+      argv: [exa, search, orchards]
+      capability: exa.search
+      requests: 1
