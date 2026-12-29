@@ -1,11 +1,11 @@
 use crate::{
-    Answer, ArgumentError, Contents, Exa, OperationInput, Search, expand_schema_strings, ids,
+    Answer, ArgumentError, Contents, Exa, OperationInput, Search, decode, expand_schema_strings,
+    ids,
     models::{AnswerModel, ContentsOptions, SearchType},
     validate,
 };
 use clap::{Args as ClapArgs, Parser, Subcommand};
 use dekopon_provider_sdk::provider::{Proposal, Usage};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 #[derive(Parser)]
@@ -110,9 +110,9 @@ struct Extraction {
     #[arg(long)]
     contents_json: Option<String>,
     #[arg(long, allow_hyphen_values = true)]
-    max_age_hours: Option<i64>,
-    #[arg(long)]
-    subpages: Option<i64>,
+    max_age_hours: Option<String>,
+    #[arg(long, allow_negative_numbers = true)]
+    subpages: Option<String>,
 }
 impl Extraction {
     fn supplied(&self) -> bool {
@@ -136,16 +136,12 @@ fn list(map: &mut Map<String, Value>, key: &str, value: Vec<String>) {
         map.insert(key.into(), json!(value));
     }
 }
-fn json_field(map: &mut Map<String, Value>, key: &str, value: Option<String>) -> Result<(), Usage> {
-    if let Some(value) = value {
-        if value.len() > 65_536
-            || !serde_json::from_str::<Value>(&value).is_ok_and(|v| v.is_object())
-        {
-            return Err(usage("expected bounded JSON object"));
-        }
-        map.insert(key.into(), Value::String(value));
+// Defer malformed counts to validation so clap never prints the raw argument.
+fn integer(raw: String) -> Value {
+    match raw.parse::<i64>() {
+        Ok(n) => Value::from(n),
+        Err(_) => Value::String(raw),
     }
-    Ok(())
 }
 fn extraction(map: &mut Map<String, Value>, args: Extraction, nested: bool) -> Result<(), Usage> {
     let mut options = Map::new();
@@ -155,20 +151,16 @@ fn extraction(map: &mut Map<String, Value>, args: Extraction, nested: bool) -> R
         }
         let value: Value =
             serde_json::from_str(&text).map_err(|_| usage("expected valid contents JSON"))?;
-        options = match value {
-            Value::Object(fields) if ContentsOptions::deserialize(&fields).is_ok() => fields,
-            _ => return Err(usage("--contents-json accepts contents options only")),
+        let Value::Object(fields) = &value else {
+            return Err(usage("--contents-json accepts contents options only"));
         };
+        decode::<ContentsOptions>(&value).map_err(|error| Usage::new(error.to_string()))?;
+        options = fields.clone();
         // Preserve --contents-json's object syntax while the typed proposal uses a string leaf.
         if let Some(schema) = options.get_mut("summary").and_then(|v| v.get_mut("schema"))
             && !schema.is_null()
         {
-            let text =
-                serde_json::to_string(schema).map_err(|_| usage("invalid summary schema"))?;
-            if text.len() > 65_536 || !schema.is_object() {
-                return Err(usage("invalid summary schema"));
-            }
-            *schema = Value::String(text);
+            *schema = Value::String(schema.to_string());
         }
     } else {
         if args.text {
@@ -177,8 +169,8 @@ fn extraction(map: &mut Map<String, Value>, args: Extraction, nested: bool) -> R
         if args.highlights {
             options.insert("highlights".into(), json!(true));
         }
-        put(&mut options, "maxAgeHours", args.max_age_hours);
-        put(&mut options, "subpages", args.subpages);
+        put(&mut options, "maxAgeHours", args.max_age_hours.map(integer));
+        put(&mut options, "subpages", args.subpages.map(integer));
     }
     if nested {
         if !options.is_empty() {
@@ -213,7 +205,7 @@ fn input_json(
     ))
 }
 impl ArgumentError {
-    fn message(self) -> String {
+    pub(super) fn message(&self) -> String {
         match self {
             Self::SearchQuery => "Supply a search query or use --input-json.".into(),
             Self::SearchType => format!("--type accepts {}.", SearchType::CHOICES),
@@ -224,6 +216,20 @@ impl ArgumentError {
             Self::MixedSources => "Use URLs or --id values, not both.".into(),
             Self::Question => "Supply a question or use --input-json.".into(),
             Self::AnswerModel => format!("--model accepts {}.", AnswerModel::CHOICES),
+            Self::Range(field, min, max) => format!("{field} accepts integers from {min} to {max}."),
+            Self::Date(field) => format!("{field} accepts YYYY-MM-DD or an RFC 3339 timestamp."),
+            Self::DateOrder => "startPublishedDate must be on or before endPublishedDate.".into(),
+            Self::Domains(field) => format!("{field} accepts up to 1200 nonempty strings."),
+            Self::Queries => "additionalQueries accepts 1 to 10 nonempty strings.".into(),
+            Self::DeepSearch => "additionalQueries needs type deep-lite, deep or deep-reasoning.".into(),
+            Self::Category => "category must be a nonempty string.".into(),
+            Self::CategoryFilters => "category people or company can't be used with published dates or excludeDomains.".into(),
+            Self::Country => "userLocation needs a two-letter uppercase ASCII country code.".into(),
+            Self::Source(field) => format!("{field} accepts 1 to 100 nonempty strings of at most 2048 bytes each."),
+            Self::SubpageTarget => "subpageTarget accepts one nonempty string or up to 100 nonempty strings of at most 100 bytes each.".into(),
+            Self::Highlights => "highlights.maxCharacters can't be used with dynamic or verbosity.".into(),
+            Self::SchemaNull(field) => format!("outputSchema.{field} cannot be null."),
+            Self::Stream => "Omit stream or set it to false for a buffered answer.".into(),
         }
     }
 }
@@ -236,19 +242,7 @@ fn checked(id: &str, input: &Value) -> Result<(), Usage> {
     expand_schema_strings(id, &mut expanded)
         .and_then(|()| validate(id, &expanded))
         .map(|_| ())
-        .map_err(|error| {
-            if error.arguments.is_empty() {
-                return usage(error.message);
-            }
-            Usage::new(
-                error
-                    .arguments
-                    .into_iter()
-                    .map(ArgumentError::message)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
-        })
+        .map_err(|error| Usage::new(error.to_string()))
 }
 pub fn propose(args: Args, stdin_piped: bool) -> Result<Proposal<Exa>, Usage> {
     match args.operation {
@@ -277,21 +271,14 @@ pub fn propose(args: Args, stdin_piped: bool) -> Result<Proposal<Exa>, Usage> {
                 list(&mut map, "excludeDomains", a.exclude_domain);
                 list(&mut map, "additionalQueries", a.additional_query);
                 put(&mut map, "type", a.r#type);
-                // Let validation report malformed counts without clap echoing the raw argument.
-                if let Some(raw) = a.num_results {
-                    let count = match raw.parse::<i64>() {
-                        Ok(n) => Value::from(n),
-                        Err(_) => Value::String(raw),
-                    };
-                    map.insert("numResults".into(), count);
-                }
+                put(&mut map, "numResults", a.num_results.map(integer));
                 put(&mut map, "startPublishedDate", a.start_published_date);
                 put(&mut map, "endPublishedDate", a.end_published_date);
                 put(&mut map, "category", a.category);
                 put(&mut map, "userLocation", a.user_location);
                 put(&mut map, "compliance", a.compliance);
                 put(&mut map, "systemPrompt", a.system_prompt);
-                json_field(&mut map, "outputSchema", a.output_schema_json)?;
+                put(&mut map, "outputSchema", a.output_schema_json);
                 if a.moderation {
                     map.insert("moderation".into(), json!(true));
                 }
@@ -337,7 +324,7 @@ pub fn propose(args: Args, stdin_piped: bool) -> Result<Proposal<Exa>, Usage> {
                 put(&mut map, "model", a.model);
                 put(&mut map, "systemPrompt", a.system_prompt);
                 put(&mut map, "userLocation", a.user_location);
-                json_field(&mut map, "outputSchema", a.output_schema_json)?;
+                put(&mut map, "outputSchema", a.output_schema_json);
                 Value::Object(map)
             };
             checked(ids::ANSWER, &input)?;

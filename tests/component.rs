@@ -1,7 +1,8 @@
 //! Real production component under the SDK broker host; no paid network calls.
 use dekopon_exa_search_provider::Exa;
+use dekopon_provider_sdk::provider::{Header, Response};
 use dekopon_provider_sdk::{CommandRunOutcome, provider};
-use dekopon_provider_sdk_testkit::{Harness, conformance};
+use dekopon_provider_sdk_testkit::{Harness, HttpScript, Run, conformance};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -63,11 +64,17 @@ fn real_component_conforms_and_denies_ungranted_http() -> Result<(), Box<dyn std
     Ok(())
 }
 
+fn loopback(response: Response) -> TestResult<Run<Exa>> {
+    let owner =
+        Harness::<Exa>::get(component()?).http(HttpScript::new("localhost", "POST", response));
+    let origin = owner.origin().ok_or("missing script origin")?;
+    let settings = json!({"baseUrl":format!("{origin}/proxy/exa")});
+    Ok(owner.settings(settings))
+}
+
 #[test]
 fn real_component_uses_owner_base_and_rejects_invalid_settings()
 -> Result<(), Box<dyn std::error::Error>> {
-    use dekopon_provider_sdk::provider::Response;
-    use dekopon_provider_sdk_testkit::HttpScript;
     for settings in [
         json!({"baseUrl":"https://example.test?query=1"}),
         json!({"baseUrl":"https://user@example.test"}),
@@ -108,19 +115,12 @@ fn real_component_uses_owner_base_and_rejects_invalid_settings()
             json!({"answer":"synthetic"}),
         ),
     ] {
-        let owner = Harness::<Exa>::get(component()?).http(HttpScript::new(
-            "localhost",
-            "POST",
-            Response {
-                status: 200,
-                headers: vec![],
-                body: serde_json::to_vec(&body)?,
-            },
-        ));
-        let origin = owner.origin().expect("script origin").to_owned();
-        let run = owner
-            .settings(json!({"baseUrl":format!("{origin}/proxy/exa")}))
-            .call(id, input)?;
+        let run = loopback(Response {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&body)?,
+        })?
+        .call(id, input)?;
         assert_eq!(run.status, 0, "{}", run.stderr);
         assert_eq!(run.http_calls.len(), 1);
         assert_eq!(
@@ -176,7 +176,8 @@ fn rejected(args: &[&str], body: Value, reason: &str) -> TestResult {
     let verb = args.first().ok_or("missing test verb")?;
     refused(&[verb, "--input-json", &body.to_string()], reason)?;
     let run = Harness::<Exa>::get(component()?).call(&format!("exa.{verb}"), body)?;
-    assert_ne!(run.status, 0);
+    assert_eq!(run.status, 1);
+    assert_eq!(run.stderr, format!("{reason}\n"));
     assert!(run.stdout.is_empty());
     assert!(run.http_calls.is_empty());
     Ok(())
@@ -328,24 +329,133 @@ fn search_reports_all_argument_errors_together() -> TestResult {
 #[test]
 fn contents_json_requires_an_options_object() -> TestResult {
     for (verb, input) in [("search", "q"), ("contents", "https://example.org")] {
-        for value in [
-            "null",
-            "true",
-            "1",
-            r#""text""#,
-            "[]",
-            r#"{"ids":["doc"]}"#,
-            r#"{"summary":{"schema":[]}}"#,
-        ] {
+        for value in ["null", "true", "1", r#""text""#, "[]"] {
             refused(
                 &[verb, input, "--contents-json", value],
                 "--contents-json accepts contents options only",
             )?;
         }
+        for (options, reason) in [
+            (r#"{"ids":["doc"]}"#, "ids isn't a field of this request."),
+            (
+                r#"{"summary":{"schema":[]}}"#,
+                "summary.schema needs a JSON object.",
+            ),
+            (
+                r#"{"highlights":{"numSentences":"private"}}"#,
+                "highlights.numSentences isn't a field of this request.",
+            ),
+        ] {
+            refused(&[verb, input, "--contents-json", options], reason)?;
+        }
         refused(
             &[verb, input, "--contents-json", "{"],
             "expected valid contents JSON",
         )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn real_component_reports_exa_status_reason_wait_and_exit() -> TestResult {
+    for (status, wait, exit, expected) in [
+        (
+            429,
+            true,
+            75,
+            "Exa answered 429: Busy. Try again after 30 seconds",
+        ),
+        (429, false, 75, "Exa answered 429: Busy. Try again later"),
+        (
+            503,
+            true,
+            75,
+            "Exa answered 503: Busy. Try again after 30 seconds",
+        ),
+        (
+            503,
+            false,
+            1,
+            "Exa answered 503: Busy. Trying again later may help",
+        ),
+        (
+            401,
+            false,
+            1,
+            "Exa answered 401: Busy. The key was refused: ask the operator",
+        ),
+        (
+            402,
+            false,
+            1,
+            "Exa answered 402: Busy. Ask the operator to check the key, credits or budget",
+        ),
+        (403, false, 1, "Exa answered 403: Busy"),
+        (422, false, 1, "Exa answered 422: Busy"),
+        (
+            500,
+            true,
+            1,
+            "Exa answered 500: Busy. Trying again later may help",
+        ),
+    ] {
+        let mut headers = Vec::new();
+        if wait {
+            headers.push(Header::text("Retry-After", "30")?);
+        }
+        let run = loopback(Response {
+            status,
+            headers,
+            body: br#"{"error":"Busy","detail":"private"}"#.to_vec(),
+        })?
+        .call("exa.search", json!({"query":"q"}))?;
+        assert_eq!(run.status, exit, "{}", run.stderr);
+        assert_eq!(run.stderr, format!("{expected}\n"));
+        assert!(run.stdout.is_empty());
+        assert_eq!(run.http_calls.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn stdin_and_flags_explain_the_same_argument_errors_before_http() -> TestResult {
+    refused(
+        &["search", "x", "--max-age-hours", "private"],
+        "maxAgeHours accepts integers.",
+    )?;
+    refused(
+        &["contents", "--id", "doc", "--subpages", "private"],
+        "subpages accepts integers.",
+    )?;
+    refused(
+        &["search", "x", "--output-schema-json", "private"],
+        "outputSchema needs a JSON object encoded as a string of at most 65536 bytes.",
+    )?;
+    for (args, body, reason) in [
+        (
+            vec!["search"],
+            json!({}),
+            "Supply a search query or use --input-json.",
+        ),
+        (
+            vec!["search", "x", "--type", "private"],
+            json!({"query":"x","type":"private"}),
+            "--type accepts instant, fast, auto, deep-lite, deep, deep-reasoning.",
+        ),
+        (
+            vec!["search", "x", "--max-age-hours", "1000"],
+            json!({"query":"x","contents":{"maxAgeHours":1000}}),
+            "maxAgeHours accepts integers from -1 to 720.",
+        ),
+    ] {
+        rejected(&args, body.clone(), reason)?;
+        let run = Harness::<Exa>::get(component()?)
+            .stdin(serde_json::to_vec(&body)?)
+            .call("exa.search", json!({"stdin_json":true}))?;
+        assert_eq!(run.status, 1);
+        assert_eq!(run.stderr, format!("{reason}\n"));
+        assert!(run.stdout.is_empty());
+        assert!(run.http_calls.is_empty());
     }
     Ok(())
 }
