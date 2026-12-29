@@ -6,8 +6,8 @@ dekopon_provider_sdk::skills!("exa-search-with-highlights/SKILL.md");
 
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
-    self, Capability, Code, Failure, Header, Http, HttpError, Proposal, Provider, Request,
-    Response, Settings, Stdout, Usage, method,
+    self, Capability, Code, Failure, Header, Http, HttpError, HttpErrorCode, Proposal, Provider,
+    Request, Response, Settings, Stdout, Usage, method,
 };
 use dekopon_provider_sdk::{EffectKind, RiskLevel};
 use models::{AnswerModel, BoolOr, ContentsOptions, SearchType, StringOrList};
@@ -63,34 +63,56 @@ enum ArgumentError {
     MixedSources,
     Question,
     AnswerModel,
+    Range(&'static str, i128, i128),
+    Date(&'static str),
+    DateOrder,
+    Domains(&'static str),
+    Queries,
+    DeepSearch,
+    Category,
+    CategoryFilters,
+    Country,
+    Source(&'static str),
+    SubpageTarget,
+    Highlights,
+    SchemaNull(&'static str),
+    Stream,
 }
 
 #[derive(Debug)]
 pub struct ProviderError {
     code: Code,
-    message: &'static str,
-    // Only command proposals surface argument guidance. Invocation keeps its generic failure.
+    message: String,
     arguments: Vec<ArgumentError>,
 }
 impl ProviderError {
-    fn new(code: &'static str, message: &'static str) -> Self {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code: Code::new(code),
-            message,
+            message: message.into(),
             arguments: Vec::new(),
         }
     }
     fn usage(message: &'static str) -> Self {
         Self {
             code: Code::USAGE,
-            message,
+            message: message.into(),
             arguments: Vec::new(),
         }
     }
 }
 impl fmt::Display for ProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message)
+        if self.arguments.is_empty() {
+            return f.write_str(&self.message);
+        }
+        for (index, error) in self.arguments.iter().enumerate() {
+            if index != 0 {
+                f.write_str(" ")?;
+            }
+            f.write_str(&error.message())?;
+        }
+        Ok(())
     }
 }
 impl Failure for ProviderError {
@@ -284,14 +306,36 @@ fn check_arguments(arguments: Vec<ArgumentError>) -> Result<(), ProviderError> {
         })
     }
 }
-fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, ProviderError> {
-    serde_json::from_value(value.clone()).map_err(|_| invalid())
+fn decode<T: DeserializeOwned>(id: &str, value: &Value) -> Result<T, ProviderError> {
+    serde_path_to_error::deserialize(value).map_err(|error| {
+        // Serde's full diagnostic may contain the refused value. Use only field names.
+        let path = one_line(&error.path().to_string());
+        let field = path.strip_prefix("contents.").unwrap_or(&path);
+        let message = match field {
+            _ if error.inner().to_string().starts_with("unknown field ") => {
+                format!("{path} isn't a field of this request.")
+            }
+            "compliance" => "compliance accepts hipaa.".into(),
+            "text.verbosity" => "text.verbosity accepts compact, standard or full.".into(),
+            "highlights.verbosity" => "highlights.verbosity accepts low, medium or high.".into(),
+            _ if field.starts_with("text.includeSections[") || field.starts_with("text.excludeSections[") => {
+                format!("{field} accepts header, navigation, banner, body, sidebar, footer or metadata.")
+            }
+            "maxAgeHours" | "subpages" => format!("{field} accepts integers."),
+            "summary.schema" => "summary.schema needs a JSON object.".into(),
+            "outputSchema" if id == ids::SEARCH => "Search outputSchema needs type text or object. Use an object for properties, a list of strings for required and a boolean for additionalProperties.".into(),
+            "outputSchema.type" if id == ids::SEARCH => "outputSchema.type accepts text or object.".into(),
+            "outputSchema.properties" => "outputSchema.properties needs a JSON object.".into(),
+            "outputSchema.additionalProperties" => "outputSchema.additionalProperties accepts true or false.".into(),
+            "outputSchema.type" | "outputSchema.description" => format!("{field} needs a string."),
+            _ if field.starts_with("outputSchema.required") => "outputSchema.required needs a list of strings.".into(),
+            _ => return invalid(),
+        };
+        ProviderError::new("invalid-input", message)
+    })
 }
 fn nonempty(value: &str) -> bool {
     !value.trim().is_empty()
-}
-fn within(value: Option<u32>, min: u32, max: u32) -> bool {
-    value.is_none_or(|number| (min..=max).contains(&number))
 }
 fn strings(values: &[String], min: usize, max: usize, max_len: usize) -> bool {
     (min..=max).contains(&values.len())
@@ -319,21 +363,50 @@ fn date_only(value: &str) -> Option<time::Date> {
 fn published_date(value: &str) -> Option<time::OffsetDateTime> {
     date_time(value).or_else(|| date_only(value).map(|date| date.midnight().assume_utc()))
 }
-fn snapshot_date(value: &str) -> bool {
-    date_time(value).is_some() || date_only(value).is_some()
-}
-fn validate_options(options: &ContentsOptions) -> Result<bool, ProviderError> {
-    if !within(options.livecrawl_timeout, 1, 90_000)
-        || options
-            .snapshot_as_of
-            .as_deref()
-            .is_some_and(|v| !snapshot_date(v))
-        || options
-            .max_age_hours
-            .is_some_and(|n| !(-1..=720).contains(&n))
-        || !within(options.subpages, 0, 100)
+fn validate_options(options: &ContentsOptions, errors: &mut Vec<ArgumentError>) -> bool {
+    let mut range = |field, value: Option<i128>, min, max| {
+        if value.is_some_and(|n| !(min..=max).contains(&n)) {
+            errors.push(ArgumentError::Range(field, min, max));
+        }
+    };
+    range("livecrawlTimeout", options.livecrawl_timeout, 1, 90_000);
+    range("maxAgeHours", options.max_age_hours, -1, 720);
+    range("subpages", options.subpages, 0, 100);
+    if let Some(BoolOr::Options(text)) = &options.text {
+        range("text.maxCharacters", text.max_characters, 1, 1_000_000);
+    }
+    if let Some(extras) = &options.extras {
+        for (field, value) in [
+            ("extras.links", extras.links),
+            ("extras.imageLinks", extras.image_links),
+            ("extras.richImageLinks", extras.rich_image_links),
+            ("extras.richLinks", extras.rich_links),
+            ("extras.codeBlocks", extras.code_blocks),
+        ] {
+            range(field, value, 0, 1000);
+        }
+    }
+    let mut beta = false;
+    if let Some(BoolOr::Options(highlights)) = &options.highlights {
+        beta = highlights.verbosity.is_some() || highlights.dynamic.is_some();
+        range(
+            "highlights.maxCharacters",
+            highlights.max_characters,
+            1,
+            1_000_000,
+        );
+        if highlights.max_characters.is_some()
+            && (highlights.dynamic == Some(true) || highlights.verbosity.is_some())
+        {
+            errors.push(ArgumentError::Highlights);
+        }
+    }
+    if options
+        .snapshot_as_of
+        .as_deref()
+        .is_some_and(|v| published_date(v).is_none())
     {
-        return Err(invalid());
+        errors.push(ArgumentError::Date("snapshotAsOf"));
     }
     if let Some(target) = &options.subpage_target {
         let valid = match target {
@@ -341,52 +414,10 @@ fn validate_options(options: &ContentsOptions) -> Result<bool, ProviderError> {
             StringOrList::List(v) => strings(v, 0, 100, 100),
         };
         if !valid {
-            return Err(invalid());
+            errors.push(ArgumentError::SubpageTarget);
         }
     }
-    if let Some(BoolOr::Options(text)) = &options.text
-        && !within(text.max_characters, 1, 1_000_000)
-    {
-        return Err(invalid());
-    }
-    let mut beta = false;
-    if let Some(BoolOr::Options(highlights)) = &options.highlights {
-        beta = highlights.verbosity.is_some() || highlights.dynamic.is_some();
-        if !within(highlights.max_characters, 1, 1_000_000)
-            || highlights.dynamic == Some(true) && highlights.max_characters.is_some()
-            || highlights.verbosity.is_some() && highlights.max_characters.is_some()
-        {
-            return Err(invalid());
-        }
-    }
-    if let Some(extras) = &options.extras
-        && [
-            extras.links,
-            extras.image_links,
-            extras.rich_image_links,
-            extras.rich_links,
-            extras.code_blocks,
-        ]
-        .into_iter()
-        .any(|v| !within(v, 0, 1000))
-    {
-        return Err(invalid());
-    }
-    Ok(beta)
-}
-
-/// Serde's Option accepts explicit null for a present field; the OpenAPI output-schema
-/// roots allow omission but do not allow null for their declared members.
-fn output_schema_fields_valid(schema: &Value) -> bool {
-    [
-        "type",
-        "description",
-        "properties",
-        "required",
-        "additionalProperties",
-    ]
-    .iter()
-    .all(|field| schema.get(*field).is_none_or(|value| !value.is_null()))
+    beta
 }
 
 /// Returns whether the request requires Exa's fixed dynamic-highlights beta header.
@@ -395,9 +426,10 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
         return Err(invalid());
     };
     let mut errors = Vec::new();
+    let mut beta = false;
     match id {
         ids::SEARCH => {
-            let request: models::Search = decode(input)?;
+            let request: models::Search = decode(id, input)?;
             if !nonempty(&request.query) {
                 errors.push(ArgumentError::SearchQuery);
             }
@@ -410,105 +442,198 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
             {
                 errors.push(ArgumentError::NumResults);
             }
-            check_arguments(errors)?;
-            if request
-                .include_domains
-                .as_ref()
-                .is_some_and(|v| !strings(v, 0, 1200, usize::MAX))
-                || request
-                    .exclude_domains
-                    .as_ref()
-                    .is_some_and(|v| !strings(v, 0, 1200, usize::MAX))
-                || request
-                    .additional_queries
-                    .as_ref()
-                    .is_some_and(|v| !strings(v, 1, 10, usize::MAX))
-                || !country(request.user_location.as_deref())
-                || request
-                    .start_published_date
-                    .as_deref()
-                    .is_some_and(|v| published_date(v).is_none())
-                || request
-                    .end_published_date
-                    .as_deref()
-                    .is_some_and(|v| published_date(v).is_none())
-                || request
-                    .start_published_date
-                    .as_deref()
-                    .zip(request.end_published_date.as_deref())
-                    .is_some_and(|(start, end)| published_date(start) > published_date(end))
-                || input
-                    .get("outputSchema")
-                    .is_some_and(|schema| !schema.is_null() && !output_schema_fields_valid(schema))
-                || request.category.as_deref().is_some_and(|v| !nonempty(v))
-                || request.additional_queries.is_some()
-                    && !matches!(
-                        request.search_type,
-                        Some(SearchType::DeepLite | SearchType::Deep | SearchType::DeepReasoning)
-                    )
-                || matches!(request.category.as_deref(), Some("people" | "company"))
-                    && (request.start_published_date.is_some()
-                        || request.end_published_date.is_some()
-                        || request.exclude_domains.is_some())
-            {
-                return Err(invalid());
+            for (field, domains) in [
+                ("includeDomains", request.include_domains.as_deref()),
+                ("excludeDomains", request.exclude_domains.as_deref()),
+            ] {
+                if domains.is_some_and(|v| !strings(v, 0, 1200, usize::MAX)) {
+                    errors.push(ArgumentError::Domains(field));
+                }
             }
-            request
-                .contents
-                .as_ref()
-                .map_or(Ok(false), validate_options)
+            if let Some(queries) = request.additional_queries {
+                if !strings(&queries, 1, 10, usize::MAX) {
+                    errors.push(ArgumentError::Queries);
+                }
+                if !matches!(
+                    request.search_type,
+                    Some(SearchType::DeepLite | SearchType::Deep | SearchType::DeepReasoning)
+                ) {
+                    errors.push(ArgumentError::DeepSearch);
+                }
+            }
+            if !country(request.user_location.as_deref()) {
+                errors.push(ArgumentError::Country);
+            }
+            let mut date = |field, value: Option<&str>| {
+                let parsed = published_date(value?);
+                if parsed.is_none() {
+                    errors.push(ArgumentError::Date(field));
+                }
+                parsed
+            };
+            let start = date(
+                "startPublishedDate",
+                request.start_published_date.as_deref(),
+            );
+            let end = date("endPublishedDate", request.end_published_date.as_deref());
+            if start.zip(end).is_some_and(|(start, end)| start > end) {
+                errors.push(ArgumentError::DateOrder);
+            }
+            if request.category.as_deref().is_some_and(|v| !nonempty(v)) {
+                errors.push(ArgumentError::Category);
+            }
+            if matches!(request.category.as_deref(), Some("people" | "company"))
+                && (request.start_published_date.is_some()
+                    || request.end_published_date.is_some()
+                    || request.exclude_domains.is_some())
+            {
+                errors.push(ArgumentError::CategoryFilters);
+            }
+            if let Some(options) = request.contents {
+                beta = validate_options(&options, &mut errors);
+            }
         }
         ids::CONTENTS => {
-            let request: models::Contents = decode(input)?;
+            let request: models::Contents = decode(id, input)?;
             match (fields.contains_key("ids"), fields.contains_key("urls")) {
                 (false, false) => errors.push(ArgumentError::ContentsSource),
                 (true, true) => errors.push(ArgumentError::MixedSources),
                 _ => {}
             }
-            check_arguments(errors)?;
-            if fields.get("ids").is_some_and(Value::is_null)
-                || fields.get("urls").is_some_and(Value::is_null)
-                || request
-                    .ids
-                    .as_ref()
-                    .is_some_and(|v| !strings(v, 1, 100, 2048))
-                || request
-                    .urls
-                    .as_ref()
-                    .is_some_and(|v| !strings(v, 1, 100, 2048))
-            {
-                return Err(invalid());
+            for (field, values) in [("ids", request.ids), ("urls", request.urls)] {
+                if fields.get(field).is_some_and(Value::is_null)
+                    || values.is_some_and(|v| !strings(&v, 1, 100, 2048))
+                {
+                    errors.push(ArgumentError::Source(field));
+                }
             }
             let mut options = fields.clone();
             options.remove("ids");
             options.remove("urls");
             options.remove("compliance");
-            validate_options(&decode::<ContentsOptions>(&Value::Object(options))?)
+            beta = validate_options(&decode(id, &Value::Object(options))?, &mut errors);
         }
         ids::ANSWER => {
-            let request: models::Answer = decode(input)?;
+            let request: models::Answer = decode(id, input)?;
             if !nonempty(&request.query) {
                 errors.push(ArgumentError::Question);
             }
             if matches!(request.model, Some(AnswerModel::Unknown)) {
                 errors.push(ArgumentError::AnswerModel);
             }
-            check_arguments(errors)?;
-            if request.stream.is_some_and(|v| v)
-                || !country(request.user_location.as_deref())
-                || input.get("outputSchema").is_some_and(|schema| {
-                    !schema.is_object() || !output_schema_fields_valid(schema)
-                })
-            {
-                return Err(invalid());
+            if request.stream == Some(true) {
+                errors.push(ArgumentError::Stream);
             }
-            Ok(false)
+            if !country(request.user_location.as_deref()) {
+                errors.push(ArgumentError::Country);
+            }
         }
-        _ => Err(ProviderError::new(
-            "unknown-capability",
-            "unsupported Exa capability",
-        )),
+        _ => {
+            return Err(ProviderError::new(
+                "unknown-capability",
+                "unsupported Exa capability",
+            ));
+        }
     }
+    // Serde's Option allows null for members that the schema only permits omitting.
+    if let Some(schema) = fields.get("outputSchema") {
+        for field in [
+            "type",
+            "description",
+            "properties",
+            "required",
+            "additionalProperties",
+        ] {
+            if schema.get(field).is_some_and(Value::is_null) {
+                errors.push(ArgumentError::SchemaNull(field));
+            }
+        }
+    }
+    check_arguments(errors)?;
+    Ok(beta)
+}
+
+fn transport_failure(id: &str, code: HttpErrorCode) -> ProviderError {
+    let message = match code {
+        HttpErrorCode::Timeout => {
+            let mut message =
+                String::from("Exa didn't answer in time. The request may have been billed");
+            if id == ids::SEARCH {
+                message.push_str(". --type fast takes less time");
+            }
+            let mut error = ProviderError::new("http-failed", message);
+            error.code = error.code.exiting(124);
+            return error;
+        }
+        HttpErrorCode::Dns | HttpErrorCode::Connect | HttpErrorCode::Tls => {
+            format!("Exa couldn't be reached ({code}). Nothing was sent")
+        }
+        _ => format!("The connection to Exa failed ({code}). The request may have been billed"),
+    };
+    ProviderError::new("http-failed", message)
+}
+
+fn one_line(text: &str) -> String {
+    let mut chars = text.trim().chars().map(|c| {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            ' '
+        } else {
+            c
+        }
+    });
+    let mut line: String = chars.by_ref().take(300).collect();
+    if chars.next().is_some() {
+        line.push('…');
+    }
+    line
+}
+
+fn refusal(response: &Response) -> ProviderError {
+    let status = response.status;
+    let code = match status {
+        401 => "unauthorized",
+        403 => "forbidden",
+        429 => "rate-limited",
+        400 | 422 => "unprocessable",
+        _ => "unexpected-status",
+    };
+    let mut error = ProviderError::new(code, format!("Exa answered {status}"));
+    if let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+        && let Some(reason) = body.get("error").and_then(Value::as_str).map(one_line)
+        && !reason.trim().is_empty()
+    {
+        error.message.push_str(": ");
+        error.message.push_str(&reason);
+    }
+    let wait = response
+        .headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("Retry-After"))
+        .map(|header| one_line(&String::from_utf8_lossy(&header.value)))
+        .filter(|value| !value.trim().is_empty());
+    let advice = match (status, wait) {
+        (429 | 503, Some(mut delay)) => {
+            error.code = error.code.exiting(75);
+            if delay.bytes().all(|b| b.is_ascii_digit()) {
+                delay.push_str(" seconds");
+            }
+            format!("Try again after {delay}")
+        }
+        (429, None) => {
+            error.code = error.code.exiting(75);
+            "Try again later".into()
+        }
+        (401, _) => "The key was refused: ask the operator".into(),
+        (402, _) => "Ask the operator to check the key, credits or budget".into(),
+        (500..=599, _) => "Trying again later may help".into(),
+        _ => return error,
+    };
+    if !error.message.ends_with(['.', '?', '!']) {
+        error.message.push('.');
+    }
+    error.message.push(' ');
+    error.message.push_str(&advice);
+    error
 }
 
 fn invoke_with(
@@ -547,17 +672,9 @@ fn invoke_with(
     if beta {
         request = request.with_header(header("Exa-Beta", "dynamic-highlights-2026-08-28")?);
     }
-    let response = send(request)
-        .map_err(|_| ProviderError::new("http-failed", "broker HTTP request failed"))?;
+    let response = send(request).map_err(|error| transport_failure(id, error.code))?;
     if response.status != 200 {
-        let code = match response.status {
-            401 => "unauthorized",
-            403 => "forbidden",
-            429 => "rate-limited",
-            400 | 422 => "unprocessable",
-            _ => "unexpected-status",
-        };
-        return Err(ProviderError::new(code, "Exa refused the request"));
+        return Err(refusal(&response));
     }
     let output: Value = serde_json::from_slice(&response.body)
         .map_err(|_| ProviderError::new("invalid-response", "Exa returned invalid JSON"))?;
@@ -579,16 +696,19 @@ fn invoke_with(
 }
 
 fn expand_schema_strings(id: &str, input: &mut Value) -> Result<(), ProviderError> {
-    fn expand(slot: &mut Value) -> Result<(), ProviderError> {
-        let text = slot.as_str().ok_or_else(invalid)?;
-        if text.len() > 65_536 {
-            return Err(invalid());
-        }
-        let object: Value = serde_json::from_str(text).map_err(|_| invalid())?;
-        if !object.is_object() {
-            return Err(invalid());
-        }
-        *slot = object;
+    fn expand(slot: &mut Value, field: &str) -> Result<(), ProviderError> {
+        let malformed = || {
+            ProviderError::new(
+                "invalid-input",
+                format!("{field} needs a JSON object encoded as a string of at most 65536 bytes."),
+            )
+        };
+        let text = slot
+            .as_str()
+            .filter(|s| s.len() <= 65_536)
+            .ok_or_else(malformed)?;
+        let object: Map<String, Value> = serde_json::from_str(text).map_err(|_| malformed())?;
+        *slot = Value::Object(object);
         Ok(())
     }
     let Some(root) = input.as_object_mut() else {
@@ -598,19 +718,19 @@ fn expand_schema_strings(id: &str, input: &mut Value) -> Result<(), ProviderErro
         && let Some(slot) = root.get_mut("outputSchema")
         && (!slot.is_null() || id == ids::ANSWER)
     {
-        expand(slot)?;
+        expand(slot, "outputSchema")?;
     }
-    let options = if id == ids::SEARCH {
-        root.get_mut("contents")
-    } else {
-        Some(input)
+    let options = match id {
+        ids::SEARCH => root.get_mut("contents"),
+        ids::CONTENTS => Some(input),
+        _ => None,
     };
     if let Some(slot) = options
         .and_then(|v| v.get_mut("summary"))
         .and_then(|v| v.get_mut("schema"))
         && !slot.is_null()
     {
-        expand(slot)?;
+        expand(slot, "summary.schema")?;
     }
     Ok(())
 }
@@ -627,7 +747,10 @@ fn run_operation(
     {
         object.remove("stdin_json");
         if !object.is_empty() {
-            return Err(invalid());
+            return Err(ProviderError::new(
+                "invalid-input",
+                "stdin_json must be the only field.",
+            ));
         }
         let mut stdin = provider::stdin()
             .ok_or_else(|| ProviderError::usage("--input-json - requires stdin"))?;

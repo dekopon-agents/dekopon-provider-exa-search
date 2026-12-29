@@ -168,100 +168,175 @@ fn marker_only_proposal_and_bounded_stdin_at_invoke() {
 }
 #[test]
 fn malformed_schema_and_invalid_input_never_send() {
-    for (id, input) in [
-        (ids::SEARCH, json!({"query":"q","outputSchema":"[]"})),
-        (ids::SEARCH, json!({"query":"q","outputSchema":"{"})),
+    for (id, input, reason) in [
+        (
+            ids::SEARCH,
+            json!({"query":"q","outputSchema":"[]"}),
+            "outputSchema",
+        ),
+        (
+            ids::SEARCH,
+            json!({"query":"q","outputSchema":"{"}),
+            "outputSchema",
+        ),
         (
             ids::SEARCH,
             json!({"query":"q","outputSchema":"x".repeat(65_537)}),
+            "outputSchema",
         ),
         (
             ids::SEARCH,
             json!({"query":"q","contents":{"summary":{"schema":"true"}}}),
+            "summary.schema",
         ),
-        (ids::SEARCH, json!({"query":"q","stdin_json":false})),
-        (ids::SEARCH, json!({"query":"q","stdin_json":"invalid"})),
-        (ids::SEARCH, json!({"query":"q","stream":true})),
-        (ids::SEARCH, json!({"query":"q","additionalQueries":["a"]})),
-        (ids::CONTENTS, json!({"ids":["doc"],"urls":["https://x"]})),
-        (ids::ANSWER, json!({"query":"q","stream":true})),
-        (ids::ANSWER, json!({"query":"q","outputSchema":null})),
+        (
+            ids::SEARCH,
+            json!({"query":"q","stdin_json":false}),
+            "stdin_json",
+        ),
+        (
+            ids::SEARCH,
+            json!({"query":"q","stdin_json":"invalid"}),
+            "stdin_json",
+        ),
+        (ids::SEARCH, json!({"query":"q","stream":true}), "stream"),
+        (
+            ids::SEARCH,
+            json!({"query":"q","additionalQueries":["a"]}),
+            "additionalQueries needs type deep-lite, deep or deep-reasoning.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"urls":["https://x"]}),
+            "Use URLs or --id values, not both.",
+        ),
+        (ids::ANSWER, json!({"query":"q","stream":true}), "stream"),
+        (
+            ids::ANSWER,
+            json!({"query":"q","outputSchema":null}),
+            "outputSchema",
+        ),
         (
             ids::SEARCH,
             json!({"query":"q","contents":{"context":true}}),
+            "context",
         ),
-        (ids::SEARCH, json!({"query":"q","type":"neural"})),
+        (ids::SEARCH, json!({"query":"q","type":"neural"}), "--type"),
+        (
+            ids::SEARCH,
+            json!({"query":"q","outputSchema":r#"{"type":"string"}"#}),
+            "outputSchema.type accepts text or object.",
+        ),
         (
             ids::SEARCH,
             json!({"query":"q","outputSchema":r#"{"type":"object","properties":[]}"#}),
+            "Use an object for properties",
         ),
         (
             ids::SEARCH,
             json!({"query":"q","contents":{"highlights":{"dynamic":true,"maxCharacters":1}}}),
+            "highlights.maxCharacters can't be used with dynamic or verbosity.",
         ),
         (
             ids::SEARCH,
             json!({"query":"q","startPublishedDate":"not a date"}),
+            "startPublishedDate accepts YYYY-MM-DD or an RFC 3339 timestamp.",
         ),
         (
             ids::SEARCH,
             json!({"query":"q","startPublishedDate":"2026-02-01T00:00:00Z","endPublishedDate":"2026-01-01T00:00:00Z"}),
+            "startPublishedDate must be on or before endPublishedDate.",
         ),
         (
             ids::SEARCH,
             json!({"query":"q","startPublishedDate":"2026-02-01","endPublishedDate":"2026-01-01T00:00:00Z"}),
+            "startPublishedDate must be on or before endPublishedDate.",
         ),
         (
             ids::SEARCH,
             json!({"query":"q","startCrawlDate":"2026-01-01T00:00:00Z"}),
+            "startCrawlDate",
         ),
-        (ids::CONTENTS, json!({"ids":[]})),
-        (ids::CONTENTS, json!({"ids":null,"urls":["https://x"]})),
+        (ids::CONTENTS, json!({"ids":[]}), "ids"),
+        (
+            ids::CONTENTS,
+            json!({"ids":null,"urls":["https://x"]}),
+            "--id",
+        ),
         (
             ids::CONTENTS,
             json!({"urls":["https://x"],"snapshotAsOf":"yesterday"}),
+            "snapshotAsOf",
         ),
         (
             ids::CONTENTS,
             json!({"urls":["https://x"],"highlights":{"numSentences":2}}),
+            "highlights.numSentences",
         ),
         (
             ids::CONTENTS,
             json!({"urls":["https://x"],"livecrawl":"always"}),
+            "livecrawl isn't a field of this request.",
         ),
         (
             ids::CONTENTS,
             json!({"urls":["https://x"],"extras":{"links":1001}}),
+            "extras.links",
         ),
-        (ids::ANSWER, json!({"query":"q","Authorization":"x"})),
-        (ids::ANSWER, json!({"query":"q","model":"invalid"})),
+        (
+            ids::ANSWER,
+            json!({"query":"q","summary":{"schema":{}}}),
+            "summary isn't a field of this request.",
+        ),
+        (
+            ids::ANSWER,
+            json!({"query":"q","Authorization":"x"}),
+            "Authorization",
+        ),
+        (
+            ids::ANSWER,
+            json!({"query":"q","model":"invalid"}),
+            "--model",
+        ),
         (
             ids::ANSWER,
             json!({"query":"q","outputSchema":r#"{"type":false,"properties":[]}"#}),
+            "outputSchema.properties needs a JSON object.",
+        ),
+        (
+            ids::ANSWER,
+            json!({"query":"q","outputSchema":r#"{"type":false}"#}),
+            "outputSchema.type needs a string.",
         ),
         (
             ids::ANSWER,
             json!({"query":"q","outputSchema":r#"{"type":"object","required":[3]}"#}),
+            "outputSchema.required needs a list of strings.",
         ),
         (
             ids::ANSWER,
             json!({"query":"q","outputSchema":r#"{"type":null}"#}),
+            "outputSchema.type cannot be null.",
         ),
         (
             ids::ANSWER,
             json!({"query":"q","outputSchema":r#"{"additionalProperties":"yes"}"#}),
+            "outputSchema.additionalProperties accepts true or false.",
         ),
         (
             ids::ANSWER,
             json!({"query":"q","outputSchema":r#"{"type":"object","properties":[]}"#}),
+            "outputSchema.properties needs a JSON object.",
         ),
         (
             ids::CONTENTS,
             json!({"urls":["https://x"],"summary":{"schema":"[]"}}),
+            "summary.schema",
         ),
         (
             ids::CONTENTS,
             json!({"urls":["https://x"],"summary":{"schema":"{"}}),
+            "summary.schema",
         ),
     ] {
         let native = Native::<Exa>::new();
@@ -269,22 +344,52 @@ fn malformed_schema_and_invalid_input_never_send() {
         assert_eq!(result.status, 1, "{id}: {input}");
         assert!(result.stdout.is_empty());
         assert!(
-            result
-                .stderr
-                .contains("input does not match the Exa operation contract"),
+            result.stderr.contains(reason),
             "{id}: {input}: {}",
             result.stderr
         );
         assert!(native.requests().is_empty());
     }
-    for (status, body) in [
-        (400, b"secret".to_vec()),
-        (401, b"secret".to_vec()),
-        (403, b"secret".to_vec()),
-        (422, b"secret".to_vec()),
-        (429, b"secret".to_vec()),
-        (503, b"secret".to_vec()),
-        (200, b"not-json".to_vec()),
+}
+#[test]
+fn http_failures_show_only_the_status_reason_and_next_step() {
+    for (status, body, exit, expected) in [
+        (400, "secret", 1, "Exa answered 400"),
+        (
+            401,
+            "secret",
+            1,
+            "Exa answered 401. The key was refused: ask the operator",
+        ),
+        (403, "secret", 1, "Exa answered 403"),
+        (422, "secret", 1, "Exa answered 422"),
+        (429, "secret", 75, "Exa answered 429. Try again later"),
+        (
+            503,
+            "secret",
+            1,
+            "Exa answered 503. Trying again later may help",
+        ),
+        (
+            502,
+            r#"{"error":{"message":"secret"},"detail":"secret"}"#,
+            1,
+            "Exa answered 502. Trying again later may help",
+        ),
+        (
+            404,
+            r#"{"error":"missing","requestId":"secret"}"#,
+            1,
+            "Exa answered 404: missing",
+        ),
+        (
+            504,
+            r#"{"error":"Slow."}"#,
+            1,
+            "Exa answered 504: Slow. Trying again later may help",
+        ),
+        (200, "not-json", 1, "Exa returned invalid JSON"),
+        (200, "{}", 1, "Exa returned an invalid response"),
     ] {
         let native = Native::<Exa>::new().http(HttpScript::new(
             "api.exa.ai",
@@ -292,21 +397,203 @@ fn malformed_schema_and_invalid_input_never_send() {
             Response {
                 status,
                 headers: vec![],
-                body,
+                body: body.into(),
             },
         ));
         let result = native.call(ids::SEARCH, &json!({"query":"q"}).to_string());
-        assert_eq!(result.status, 1, "{status}");
+        assert_eq!(result.status, exit, "{status}");
         assert!(result.stdout.is_empty());
-        assert_eq!(
-            result.stderr,
-            if status == 200 {
-                "Exa returned invalid JSON\n"
-            } else {
-                "Exa refused the request\n"
-            }
-        );
+        assert_eq!(result.stderr, format!("{expected}\n"));
         assert_eq!(native.requests().len(), 1);
+    }
+}
+
+#[test]
+fn retry_dates_and_reasons_are_bounded_single_lines() {
+    let date = "Wed, 21 Oct 2015 07:28:00 GMT";
+    for (reason, wait, shown, delay) in [
+        ("busy".into(), date.into(), "busy".into(), date.into()),
+        (
+            "é".repeat(300),
+            "0".into(),
+            "é".repeat(300),
+            "0 seconds".into(),
+        ),
+        (
+            "a\nb\u{1b}c\u{2028}d".into(),
+            "30".into(),
+            "a b c d".into(),
+            "30 seconds".into(),
+        ),
+        (
+            format!("a\n{}", "é".repeat(1000)),
+            "x".repeat(1000),
+            format!("a {}…", "é".repeat(298)),
+            format!("{}…", "x".repeat(300)),
+        ),
+    ] {
+        let err = invoke_with(ids::SEARCH, json!({"query":"q"}), &EXA_API, |_| {
+            Ok(Response {
+                status: 429,
+                headers: vec![Header::text("rEtRy-AfTeR", &wait).unwrap()],
+                ..response(json!({"error":reason,"other":"secret"}))
+            })
+        })
+        .unwrap_err();
+        assert_eq!(err.code().status().get(), 75);
+        assert_eq!(
+            err.to_string(),
+            format!("Exa answered 429: {shown}. Try again after {delay}")
+        );
+    }
+}
+
+#[test]
+fn transport_failures_distinguish_delivery_and_search_timeouts() {
+    use dekopon_provider_sdk::provider::HttpErrorCode::*;
+    for (id, code, exit, expected) in [
+        (
+            ids::SEARCH,
+            Timeout,
+            124,
+            "Exa didn't answer in time. The request may have been billed. --type fast takes less time",
+        ),
+        (
+            ids::ANSWER,
+            Timeout,
+            124,
+            "Exa didn't answer in time. The request may have been billed",
+        ),
+        (
+            ids::SEARCH,
+            Dns,
+            1,
+            "Exa couldn't be reached (dns). Nothing was sent",
+        ),
+        (
+            ids::SEARCH,
+            Connect,
+            1,
+            "Exa couldn't be reached (connect). Nothing was sent",
+        ),
+        (
+            ids::SEARCH,
+            Tls,
+            1,
+            "Exa couldn't be reached (tls). Nothing was sent",
+        ),
+        (
+            ids::SEARCH,
+            Protocol,
+            1,
+            "The connection to Exa failed (protocol). The request may have been billed",
+        ),
+        (
+            ids::SEARCH,
+            Internal,
+            1,
+            "The connection to Exa failed (internal). The request may have been billed",
+        ),
+    ] {
+        let mut calls = 0;
+        let err = invoke_with(id, json!({"query":"q"}), &EXA_API, |_| {
+            calls += 1;
+            Err(HttpError {
+                code,
+                message: "secret".into(),
+            })
+        })
+        .unwrap_err();
+        assert_eq!(err.code().status().get(), exit);
+        assert_eq!(err.to_string(), expected);
+        assert_eq!(calls, 1);
+    }
+}
+
+#[test]
+fn validation_names_fields_and_rules_without_values() {
+    for (id, input, expected) in [
+        (
+            ids::SEARCH,
+            json!({
+                "query":"q","includeDomains":[" "],"excludeDomains":[""],"additionalQueries":[],
+                "type":"deep","endPublishedDate":"private","userLocation":"private","category":" "
+            }),
+            "includeDomains accepts up to 1200 nonempty strings. excludeDomains accepts up to 1200 nonempty strings. additionalQueries accepts 1 to 10 nonempty strings. userLocation needs a two-letter uppercase ASCII country code. endPublishedDate accepts YYYY-MM-DD or an RFC 3339 timestamp. category must be a nonempty string.",
+        ),
+        (
+            ids::SEARCH,
+            json!({"query":"q","category":"people","excludeDomains":[]}),
+            "category people or company can't be used with published dates or excludeDomains.",
+        ),
+        (
+            ids::SEARCH,
+            json!({"query":"q","category":"company","endPublishedDate":"2026-01-01"}),
+            "category people or company can't be used with published dates or excludeDomains.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"highlights":{"verbosity":"low","maxCharacters":1}}),
+            "highlights.maxCharacters can't be used with dynamic or verbosity.",
+        ),
+        (
+            ids::SEARCH,
+            json!({"query":"q","compliance":"private"}),
+            "compliance accepts hipaa.",
+        ),
+        (
+            ids::ANSWER,
+            json!({"query":"q","userLocation":"private"}),
+            "userLocation needs a two-letter uppercase ASCII country code.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"urls":null}),
+            "urls accepts 1 to 100 nonempty strings of at most 2048 bytes each.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"livecrawlTimeout":0,"maxAgeHours":-2,"subpages":101}),
+            "livecrawlTimeout accepts integers from 1 to 90000. maxAgeHours accepts integers from -1 to 720. subpages accepts integers from 0 to 100.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"maxAgeHours":u64::MAX,"extras":{"links":u64::MAX},"highlights":{"maxCharacters":u64::MAX}}),
+            "maxAgeHours accepts integers from -1 to 720. extras.links accepts integers from 0 to 1000. highlights.maxCharacters accepts integers from 1 to 1000000.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"subpageTarget":[""]}),
+            "subpageTarget accepts one nonempty string or up to 100 nonempty strings of at most 100 bytes each.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"text":{"maxCharacters":0},"highlights":{"maxCharacters":1000001},"extras":{"richImageLinks":-1}}),
+            "text.maxCharacters accepts integers from 1 to 1000000. extras.richImageLinks accepts integers from 0 to 1000. highlights.maxCharacters accepts integers from 1 to 1000000.",
+        ),
+        (
+            ids::SEARCH,
+            json!({"query":"q","contents":{"text":{"typo":"private"}}}),
+            "contents.text.typo isn't a field of this request.",
+        ),
+        (
+            ids::SEARCH,
+            json!({"query":"q","contents":{"highlights":{"verbosity":"private"}}}),
+            "highlights.verbosity accepts low, medium or high.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"text":{"excludeSections":["private"]}}),
+            "text.excludeSections[0] accepts header, navigation, banner, body, sidebar, footer or metadata.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"text":{"verbosity":"private"}}),
+            "text.verbosity accepts compact, standard or full.",
+        ),
+    ] {
+        let error = invoke_with(id, input, &EXA_API, |_| panic!("unexpected send")).unwrap_err();
+        assert_eq!(error.to_string(), expected);
     }
 }
 #[test]

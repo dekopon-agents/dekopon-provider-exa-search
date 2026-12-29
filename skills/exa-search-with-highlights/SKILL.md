@@ -45,3 +45,9 @@ quotations, conflicting sources, or comparisons that need broad coverage.
 
 Send public queries and URLs only, never private chat or credentials. The skill
 does not grant access to any Exa operation.
+
+## When an Exa command fails
+
+- Exit 75 means Exa is busy or a rate limit was reached. Nothing ran. Check stderr for a wait time if Exa gave one.
+- Exit 124 means time ran out. The request may have been billed.
+- Ask the operator to resolve key, credit or budget problems.

@@ -94,18 +94,48 @@ pub(crate) struct ContentsOptions {
     pub highlights: Option<BoolOr<HighlightOptions>>,
     pub summary: Option<SummaryOptions>,
     pub extras: Option<ExtrasOptions>,
-    pub livecrawl_timeout: Option<u32>,
-    pub max_age_hours: Option<i32>,
+    // Keep both signed and unsigned JSON integers until the range checks.
+    pub livecrawl_timeout: Option<i128>,
+    pub max_age_hours: Option<i128>,
     pub snapshot_as_of: Option<String>,
-    pub subpages: Option<u32>,
+    pub subpages: Option<i128>,
     pub subpage_target: Option<StringOrList>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 pub(crate) enum BoolOr<T> {
     Bool(bool),
     Options(T),
+}
+
+// Untagged backtracking would discard the failing option's field name.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for BoolOr<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+            type Value = BoolOr<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a boolean or options object")
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(BoolOr::Bool(value))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+                    .map(BoolOr::Options)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(BoolOr::Options)
+            }
+        }
+        deserializer.deserialize_any(Visitor(std::marker::PhantomData))
+    }
 }
 
 #[derive(Deserialize)]
@@ -118,7 +148,7 @@ pub(crate) enum StringOrList {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct TextOptions {
-    pub max_characters: Option<u32>,
+    pub max_characters: Option<i128>,
     pub include_html_tags: Option<bool>,
     pub verbosity: Option<TextVerbosity>,
     pub include_sections: Option<Vec<Section>>,
@@ -151,7 +181,7 @@ pub(crate) struct HighlightOptions {
     pub query: Option<String>,
     pub verbosity: Option<HighlightVerbosity>,
     pub dynamic: Option<bool>,
-    pub max_characters: Option<u32>,
+    pub max_characters: Option<i128>,
 }
 
 #[derive(Deserialize)]
@@ -172,11 +202,11 @@ pub(crate) struct SummaryOptions {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ExtrasOptions {
-    pub links: Option<u32>,
-    pub image_links: Option<u32>,
-    pub rich_image_links: Option<u32>,
-    pub rich_links: Option<u32>,
-    pub code_blocks: Option<u32>,
+    pub links: Option<i128>,
+    pub image_links: Option<i128>,
+    pub rich_image_links: Option<i128>,
+    pub rich_links: Option<i128>,
+    pub code_blocks: Option<i128>,
 }
 
 #[derive(Deserialize)]
