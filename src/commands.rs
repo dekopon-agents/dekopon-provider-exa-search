@@ -138,12 +138,15 @@ fn list(map: &mut Map<String, Value>, key: &str, value: Vec<String>) {
 }
 // Defer malformed counts to validation so clap never prints the raw argument.
 fn integer(raw: String) -> Value {
-    match raw.parse::<i64>() {
-        Ok(n) => Value::from(n),
-        Err(_) => Value::String(raw),
+    if let Ok(n) = raw.parse::<i128>()
+        && let Some(number) = serde_json::Number::from_i128(n)
+    {
+        Value::Number(number)
+    } else {
+        Value::String(raw)
     }
 }
-fn extraction(map: &mut Map<String, Value>, args: Extraction, nested: bool) -> Result<(), Usage> {
+fn extraction(map: &mut Map<String, Value>, args: Extraction, id: &str) -> Result<(), Usage> {
     let mut options = Map::new();
     if let Some(text) = args.contents_json {
         if args.text || args.highlights || args.max_age_hours.is_some() || args.subpages.is_some() {
@@ -154,7 +157,7 @@ fn extraction(map: &mut Map<String, Value>, args: Extraction, nested: bool) -> R
         let Value::Object(fields) = &value else {
             return Err(usage("--contents-json accepts contents options only"));
         };
-        decode::<ContentsOptions>(&value).map_err(|error| Usage::new(error.to_string()))?;
+        decode::<ContentsOptions>(id, &value).map_err(|error| Usage::new(error.to_string()))?;
         options = fields.clone();
         // Preserve --contents-json's object syntax while the typed proposal uses a string leaf.
         if let Some(schema) = options.get_mut("summary").and_then(|v| v.get_mut("schema"))
@@ -172,7 +175,7 @@ fn extraction(map: &mut Map<String, Value>, args: Extraction, nested: bool) -> R
         put(&mut options, "maxAgeHours", args.max_age_hours.map(integer));
         put(&mut options, "subpages", args.subpages.map(integer));
     }
-    if nested {
+    if id == ids::SEARCH {
         if !options.is_empty() {
             map.insert("contents".into(), Value::Object(options));
         }
@@ -282,7 +285,7 @@ pub fn propose(args: Args, stdin_piped: bool) -> Result<Proposal<Exa>, Usage> {
                 if a.moderation {
                     map.insert("moderation".into(), json!(true));
                 }
-                extraction(&mut map, a.extraction, true)?;
+                extraction(&mut map, a.extraction, ids::SEARCH)?;
                 Value::Object(map)
             };
             checked(ids::SEARCH, &input)?;
@@ -300,7 +303,7 @@ pub fn propose(args: Args, stdin_piped: bool) -> Result<Proposal<Exa>, Usage> {
                 list(&mut map, "urls", a.urls);
                 list(&mut map, "ids", a.ids);
                 put(&mut map, "compliance", a.compliance);
-                extraction(&mut map, a.extraction, false)?;
+                extraction(&mut map, a.extraction, ids::CONTENTS)?;
                 Value::Object(map)
             };
             checked(ids::CONTENTS, &input)?;

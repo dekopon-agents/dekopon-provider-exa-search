@@ -175,11 +175,19 @@ fn rejected(args: &[&str], body: Value, reason: &str) -> TestResult {
     refused(args, reason)?;
     let verb = args.first().ok_or("missing test verb")?;
     refused(&[verb, "--input-json", &body.to_string()], reason)?;
-    let run = Harness::<Exa>::get(component()?).call(&format!("exa.{verb}"), body)?;
-    assert_eq!(run.status, 1);
-    assert_eq!(run.stderr, format!("{reason}\n"));
-    assert!(run.stdout.is_empty());
-    assert!(run.http_calls.is_empty());
+    let id = format!("exa.{verb}");
+    let stdin = serde_json::to_vec(&body)?;
+    for run in [
+        Harness::<Exa>::get(component()?).call(&id, body)?,
+        Harness::<Exa>::get(component()?)
+            .stdin(stdin)
+            .call(&id, json!({"stdin_json":true}))?,
+    ] {
+        assert_eq!(run.status, 1);
+        assert_eq!(run.stderr, format!("{reason}\n"));
+        assert!(run.stdout.is_empty());
+        assert!(run.http_calls.is_empty());
+    }
     Ok(())
 }
 
@@ -418,6 +426,28 @@ fn real_component_reports_exa_status_reason_wait_and_exit() -> TestResult {
 }
 
 #[test]
+fn output_schema_type_guidance_depends_on_the_operation() -> TestResult {
+    let array = r#"{"type":"array"}"#;
+    let body = json!({"query":"q","outputSchema":array});
+    proposed(
+        &["answer", "q", "--output-schema-json", array],
+        "exa.answer",
+        body.clone(),
+    )?;
+    rejected(
+        &["search", "q", "--output-schema-json", array],
+        body,
+        "outputSchema.type accepts text or object.",
+    )?;
+    let boolean = r#"{"type":false}"#;
+    rejected(
+        &["answer", "q", "--output-schema-json", boolean],
+        json!({"query":"q","outputSchema":boolean}),
+        "outputSchema.type needs a string.",
+    )
+}
+
+#[test]
 fn stdin_and_flags_explain_the_same_argument_errors_before_http() -> TestResult {
     refused(
         &["search", "x", "--max-age-hours", "private"],
@@ -447,15 +477,13 @@ fn stdin_and_flags_explain_the_same_argument_errors_before_http() -> TestResult 
             json!({"query":"x","contents":{"maxAgeHours":1000}}),
             "maxAgeHours accepts integers from -1 to 720.",
         ),
+        (
+            vec!["search", "x", "--subpages", "18446744073709551615"],
+            json!({"query":"x","contents":{"subpages":u64::MAX}}),
+            "subpages accepts integers from 0 to 100.",
+        ),
     ] {
-        rejected(&args, body.clone(), reason)?;
-        let run = Harness::<Exa>::get(component()?)
-            .stdin(serde_json::to_vec(&body)?)
-            .call("exa.search", json!({"stdin_json":true}))?;
-        assert_eq!(run.status, 1);
-        assert_eq!(run.stderr, format!("{reason}\n"));
-        assert!(run.stdout.is_empty());
-        assert!(run.http_calls.is_empty());
+        rejected(&args, body, reason)?;
     }
     Ok(())
 }

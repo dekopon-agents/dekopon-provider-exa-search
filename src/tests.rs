@@ -224,6 +224,11 @@ fn malformed_schema_and_invalid_input_never_send() {
         (ids::SEARCH, json!({"query":"q","type":"neural"}), "--type"),
         (
             ids::SEARCH,
+            json!({"query":"q","outputSchema":r#"{"type":"string"}"#}),
+            "outputSchema.type accepts text or object.",
+        ),
+        (
+            ids::SEARCH,
             json!({"query":"q","outputSchema":r#"{"type":"object","properties":[]}"#}),
             "Use an object for properties",
         ),
@@ -277,6 +282,11 @@ fn malformed_schema_and_invalid_input_never_send() {
             ids::CONTENTS,
             json!({"urls":["https://x"],"extras":{"links":1001}}),
             "extras.links",
+        ),
+        (
+            ids::ANSWER,
+            json!({"query":"q","summary":{"schema":{}}}),
+            "summary isn't a field of this request.",
         ),
         (
             ids::ANSWER,
@@ -518,6 +528,16 @@ fn validation_names_fields_and_rules_without_values() {
         ),
         (
             ids::SEARCH,
+            json!({"query":"q","category":"company","endPublishedDate":"2026-01-01"}),
+            "category people or company can't be used with published dates or excludeDomains.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"highlights":{"verbosity":"low","maxCharacters":1}}),
+            "highlights.maxCharacters can't be used with dynamic or verbosity.",
+        ),
+        (
+            ids::SEARCH,
             json!({"query":"q","compliance":"private"}),
             "compliance accepts hipaa.",
         ),
@@ -535,6 +555,11 @@ fn validation_names_fields_and_rules_without_values() {
             ids::CONTENTS,
             json!({"ids":["doc"],"livecrawlTimeout":0,"maxAgeHours":-2,"subpages":101}),
             "livecrawlTimeout accepts integers from 1 to 90000. maxAgeHours accepts integers from -1 to 720. subpages accepts integers from 0 to 100.",
+        ),
+        (
+            ids::CONTENTS,
+            json!({"ids":["doc"],"maxAgeHours":u64::MAX,"extras":{"links":u64::MAX},"highlights":{"maxCharacters":u64::MAX}}),
+            "maxAgeHours accepts integers from -1 to 720. extras.links accepts integers from 0 to 1000. highlights.maxCharacters accepts integers from 1 to 1000000.",
         ),
         (
             ids::CONTENTS,

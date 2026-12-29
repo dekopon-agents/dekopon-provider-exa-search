@@ -63,7 +63,7 @@ enum ArgumentError {
     MixedSources,
     Question,
     AnswerModel,
-    Range(&'static str, i64, i64),
+    Range(&'static str, i128, i128),
     Date(&'static str),
     DateOrder,
     Domains(&'static str),
@@ -306,7 +306,7 @@ fn check_arguments(arguments: Vec<ArgumentError>) -> Result<(), ProviderError> {
         })
     }
 }
-fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, ProviderError> {
+fn decode<T: DeserializeOwned>(id: &str, value: &Value) -> Result<T, ProviderError> {
     serde_path_to_error::deserialize(value).map_err(|error| {
         // Serde's full diagnostic may contain the refused value. Use only field names.
         let path = one_line(&error.path().to_string());
@@ -323,7 +323,8 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, ProviderError> {
             }
             "maxAgeHours" | "subpages" => format!("{field} accepts integers."),
             "summary.schema" => "summary.schema needs a JSON object.".into(),
-            "outputSchema" => "Search outputSchema needs type text or object. Use an object for properties, a list of strings for required and a boolean for additionalProperties.".into(),
+            "outputSchema" if id == ids::SEARCH => "Search outputSchema needs type text or object. Use an object for properties, a list of strings for required and a boolean for additionalProperties.".into(),
+            "outputSchema.type" if id == ids::SEARCH => "outputSchema.type accepts text or object.".into(),
             "outputSchema.properties" => "outputSchema.properties needs a JSON object.".into(),
             "outputSchema.additionalProperties" => "outputSchema.additionalProperties accepts true or false.".into(),
             "outputSchema.type" | "outputSchema.description" => format!("{field} needs a string."),
@@ -363,7 +364,7 @@ fn published_date(value: &str) -> Option<time::OffsetDateTime> {
     date_time(value).or_else(|| date_only(value).map(|date| date.midnight().assume_utc()))
 }
 fn validate_options(options: &ContentsOptions, errors: &mut Vec<ArgumentError>) -> bool {
-    let mut range = |field, value: Option<i64>, min, max| {
+    let mut range = |field, value: Option<i128>, min, max| {
         if value.is_some_and(|n| !(min..=max).contains(&n)) {
             errors.push(ArgumentError::Range(field, min, max));
         }
@@ -428,7 +429,7 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
     let mut beta = false;
     match id {
         ids::SEARCH => {
-            let request: models::Search = decode(input)?;
+            let request: models::Search = decode(id, input)?;
             if !nonempty(&request.query) {
                 errors.push(ArgumentError::SearchQuery);
             }
@@ -493,7 +494,7 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
             }
         }
         ids::CONTENTS => {
-            let request: models::Contents = decode(input)?;
+            let request: models::Contents = decode(id, input)?;
             match (fields.contains_key("ids"), fields.contains_key("urls")) {
                 (false, false) => errors.push(ArgumentError::ContentsSource),
                 (true, true) => errors.push(ArgumentError::MixedSources),
@@ -510,10 +511,10 @@ fn validate(id: &str, input: &Value) -> Result<bool, ProviderError> {
             options.remove("ids");
             options.remove("urls");
             options.remove("compliance");
-            beta = validate_options(&decode(&Value::Object(options))?, &mut errors);
+            beta = validate_options(&decode(id, &Value::Object(options))?, &mut errors);
         }
         ids::ANSWER => {
-            let request: models::Answer = decode(input)?;
+            let request: models::Answer = decode(id, input)?;
             if !nonempty(&request.query) {
                 errors.push(ArgumentError::Question);
             }
@@ -719,10 +720,10 @@ fn expand_schema_strings(id: &str, input: &mut Value) -> Result<(), ProviderErro
     {
         expand(slot, "outputSchema")?;
     }
-    let options = if id == ids::SEARCH {
-        root.get_mut("contents")
-    } else {
-        Some(input)
+    let options = match id {
+        ids::SEARCH => root.get_mut("contents"),
+        ids::CONTENTS => Some(input),
+        _ => None,
     };
     if let Some(slot) = options
         .and_then(|v| v.get_mut("summary"))

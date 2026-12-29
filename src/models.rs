@@ -94,10 +94,11 @@ pub(crate) struct ContentsOptions {
     pub highlights: Option<BoolOr<HighlightOptions>>,
     pub summary: Option<SummaryOptions>,
     pub extras: Option<ExtrasOptions>,
-    pub livecrawl_timeout: Option<i64>,
-    pub max_age_hours: Option<i64>,
+    // Keep both signed and unsigned JSON integers until the range checks.
+    pub livecrawl_timeout: Option<i128>,
+    pub max_age_hours: Option<i128>,
     pub snapshot_as_of: Option<String>,
-    pub subpages: Option<i64>,
+    pub subpages: Option<i128>,
     pub subpage_target: Option<StringOrList>,
 }
 
@@ -147,7 +148,7 @@ pub(crate) enum StringOrList {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct TextOptions {
-    pub max_characters: Option<i64>,
+    pub max_characters: Option<i128>,
     pub include_html_tags: Option<bool>,
     pub verbosity: Option<TextVerbosity>,
     pub include_sections: Option<Vec<Section>>,
@@ -180,7 +181,7 @@ pub(crate) struct HighlightOptions {
     pub query: Option<String>,
     pub verbosity: Option<HighlightVerbosity>,
     pub dynamic: Option<bool>,
-    pub max_characters: Option<i64>,
+    pub max_characters: Option<i128>,
 }
 
 #[derive(Deserialize)]
@@ -201,11 +202,11 @@ pub(crate) struct SummaryOptions {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ExtrasOptions {
-    pub links: Option<i64>,
-    pub image_links: Option<i64>,
-    pub rich_image_links: Option<i64>,
-    pub rich_links: Option<i64>,
-    pub code_blocks: Option<i64>,
+    pub links: Option<i128>,
+    pub image_links: Option<i128>,
+    pub rich_image_links: Option<i128>,
+    pub rich_links: Option<i128>,
+    pub code_blocks: Option<i128>,
 }
 
 #[derive(Deserialize)]
