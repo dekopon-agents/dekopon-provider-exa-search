@@ -1,57 +1,83 @@
-# Exa Search provider for Dekopon
+# Exa Search for Dekopon
 
-**[Try search offline](examples/search-only/README.md)** before giving an agent a billable action.
-With Python 3, `dekopon-brokerd` and the [v0.8.0 component](https://github.com/dekopon-agents/dekopon-provider-exa-search/releases/tag/v0.8.0) in place, run this from the checkout root.
+Gives a [Dekopon](https://github.com/dekopon-agents/dekopon) agent the command `exa`: search the web with
+Exa, read pages, and get an answer with its sources. Exa charges for each of the three.
+
+## Try the config
+
+In [`examples/search-only`](examples/search-only), only `reader` can use `exa.search` through the gateway
+for `researcher`. Search itself can return page text and synthesize an answer.
+
+With Python 3 and `dekopon-brokerd` on your path, run this check. It needs no account and sends nothing to Exa.
 
 ```sh
+git clone --depth 1 https://github.com/dekopon-agents/dekopon-provider-exa-search
+cd dekopon-provider-exa-search
+curl -fsSLO https://github.com/dekopon-agents/dekopon-provider-exa-search/releases/download/v0.8.0/exa-search-provider.wasm
 python3 examples/search-only/check.py exa-search-provider.wasm
 ```
 
-Expect `Allowed exa search orchards (1 request)` and refusals for answer, contents and a
-two-request search. The check uses a disposable key and sends nothing to Exa.
+It prints `Allowed exa search orchards (1 request)`. The example pins that release by its digest, so
+another one is refused.
 
-`exa` contributes three separately grantable, billable read capabilities: `exa.search` (POST `https://api.exa.ai/search`), `exa.contents` (POST `/contents`), and `exa.answer` (POST `/answer`, buffered JSON only). Stdout is the validated vendor JSON followed by a newline, with result order, URLs, citations, usage, request IDs and response extensions unchanged; errors go to stderr. Each invocation makes one broker-mediated HTTP request; no model-facing endpoint, path, header, credential, or base-URL override exists. The owner may set `providerSettings.exa.baseUrl` (default `https://api.exa.ai`), including a path prefix. The SDK rejects malformed settings before HTTP; the broker still enforces allowed hosts, plaintext-loopback grants and credential destinations. The `urls` content input is unchanged. There are no retries, native sockets, filesystem access, or SSE. The broker injects credentials and enforces authorization and byte/time/request bounds.
+## Use your own
 
-## Commands
+1. **Copy** `broker.yaml`, `policies.cedar`, `providers.json` and `secret-map.json` into a new private
+   directory (0700, files 0600) that belongs to the broker's user. Put in your gateway's user id, your
+   chat's namespace and your people.
+2. **Install the plugin** there.
 
-These commands can incur charges. Use the offline check above for setup.
+   ```sh
+   mkdir -m 700 cache
+   dekopon-brokerd provider sync --provider-set providers.json --lock-file cache/providers.lock.yaml --store cache/store
+   ```
 
-```sh
-exa search 'orchard irrigation' --type fast --num-results 3 --include-domain example.org
-exa contents https://example.org/report --text --max-age-hours -1
-exa contents --id 'document-id' --contents-json '{"highlights":{"query":"irrigation"}}'
-exa answer 'What are the findings?' --model exa-fast
-exa search --input-json - <<'JSON'
-{"query":"orchard irrigation","type":"deep","additionalQueries":["drip irrigation"],"contents":{"summary":{"schema":"{\"type\":\"object\",\"properties\":{\"finding\":{\"type\":\"string\"}}}"}},"outputSchema":"{\"type\":\"object\",\"properties\":{\"finding\":{\"type\":\"string\"}}}"}
-JSON
-```
+3. **Get a key** from [Exa](https://dashboard.exa.ai/api-keys). Mount the raw key read-only in the broker
+   alone, at the path in `secret-map.json`, owned by the broker's user (0600). The broker adds it to each
+   request, so the agent never sees it.
+4. **Check it.**
 
-`--input-json JSON` (or `--input-json -` for piped stdin) supplies the **entire** request and cannot be mixed with flags or positionals. `-` proposes only a marker; the guest reads at most 65,536 bytes at invocation, after broker authorization, then validates before HTTP. Direct capability input and inline/streamed JSON encode `outputSchema` and `summary.schema` as JSON-object **strings** (at most 65,536 bytes each). These are parsed back into JSON objects before the Exa request; malformed, non-object or oversized strings cause no HTTP request. `--output-schema-json` takes a JSON object argument; `--contents-json` retains its nested object syntax and converts its `summary.schema` into a string in the proposal. The same validator runs on direct capability input and on CLI proposals. `--contents-json JSON` accepts only nested content options (not IDs, URLs or other top-level fields), conflicts with `--text`, `--highlights`, `--max-age-hours`, `--subpages`. Common search flags include `--include-domain`, `--exclude-domain`, `--additional-query` (repeatable), `--start-published-date`, `--end-published-date`, `--user-location`, `--category`, `--compliance`, `--moderation`, `--system-prompt`, `--output-schema-json`; see `exa search --help`. `exa contents` accepts positional URLs *or* repeatable `--id` values, not both. Complex/nested extraction, beta highlights, output schemas and optional explicit JSON nulls are available through the typed JSON routes. Nulls and arbitrary nested output schemas are preserved on the wire. If dynamic highlights or verbosity is requested, the only extra guest header is Exa's fixed `Exa-Beta: dynamic-highlights-2026-08-28`.
+   ```sh
+   dekopon-brokerd check --materialized broker.yaml --provider-set providers.json --store cache
+   ```
 
-The source contract is Exa OpenAPI 3.1.0 API version 2.0.0, `https://exa.ai/docs/exa-spec.yaml` (pinned SHA-256 `0c7eafdb8baac39ddfdab53e82c8053868bbbb2a289f9ee856524dcbef41a5c7`). Request models are handwritten: generated models lost nested `outputSchema` properties and rejected new response fields. Only `/search`, `/contents`, `/answer` are supported. Deprecated `/findSimilar`, deprecated `context`, `livecrawl`, `crawledBeforeDate`, crawl-date and text filters, `stream`, and all management or asynchronous APIs are rejected; use `maxAgeHours`, `snapshotAsOf`, `text` or `highlights` instead. Full synchronous deep modes (`deep-lite`, `deep`, `deep-reasoning`) and synthesis output are supported. Broker limits may truncate/refuse oversized output; the guest never silently truncates it.
+5. **After an authorized rollout**, ask `reader` through the gateway to run the paid search
+   `exa search 'orchard irrigation' --type instant --num-results 1`. Expect JSON with a `results` array.
 
-## Operator setup
+To teach the agent to search well, copy
+[`skills/exa-search-with-highlights`](skills/exa-search-with-highlights) beside your `catalog.yaml` and list
+it under the agent's `skills:`.
 
-The [search-only broker example](examples/search-only/README.md) shows installation, the
-broker-owned bearer key, budgets, optional grants and a separate billable smoke test.
-The component uses SDK `=0.106.0`, provider WIT `dekopon:provider/provider@0.4.0`,
-`dekopon:stdio/streams@0.1.0` and `dekopon:http/client@1.1.0`.
+## Let it read pages and answer
 
-The component includes the [exa-search-with-highlights skill](skills/exa-search-with-highlights/SKILL.md).
-After installing the pinned component, export it with
-`dekopon-brokerd provider skills --lock-file cache/providers.lock.yaml --store cache/store --out DIR`
-and mount it for agents with the applicable Exa grants. The skill does not grant capabilities.
+Do all three for `exa.contents`, for `exa.answer`, or for both.
 
-## Local validation
+1. Add its entry under `capabilities.exa.capabilities` in `broker.yaml`.
 
-```sh
-cargo fmt --all --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
-cargo deny --all-features check bans licenses sources advisories
-../provider-workflows/build.sh   # when this repo is alongside provider-workflows
-DEKOPON_PROVIDER_COMPONENT="$PWD/exa-search-provider.wasm" cargo test --locked
-wasm-tools component wit exa-search-provider.wasm
-```
+   ```yaml
+   exa.contents: {constraints: {timeoutMs: 30000, http: {maxResponseBytes: 4194304}}}
+   exa.answer: {constraints: {timeoutMs: 30000}}
+   ```
 
-Native synthetic adapters cover successful responses for each operation and reject malformed/status cases; real component/testkit tests cover the broker host's denied-HTTP path and no-egress help/invalid input. Owner-base real-component tests exercise a scripted loopback response. Native replay checks the exact prefixed URI and unchanged default routing. Credential injection and paid vendor behavior remain unverified pending separately authorized deployment smoke. CI uses provider-workflows v4; release and merge are separate review-gated actions.
+2. Copy the `reader-search` permit in `policies.cedar`, with a new id and the new action.
+3. Copy the `search` binding in `secret-map.json`, with a new id, the new capability, and the path
+   `/contents` or `/answer`.
+
+To go through a proxy you trust with the key, set
+`providerSettings: {exa: {baseUrl: https://proxy.example.org/exa}}` in `broker.yaml`. Change the host
+there and the hosts and paths in `secret-map.json` to match.
+
+## What it leaves open
+
+- **Nothing here limits what you spend.** The request limit is for one command, and an agent can run many. A
+  command that timed out may still have cost money.
+- What the agent searches for goes to Exa.
+- What comes back is written by strangers and can steer the agent.
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you choose.
+
+Report a security hole
+[privately, in the main repository](https://github.com/dekopon-agents/dekopon/security/advisories/new),
+not in a public issue.

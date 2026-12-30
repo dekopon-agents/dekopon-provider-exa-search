@@ -1,7 +1,7 @@
-//! Handwritten request shapes from Exa OpenAPI 2.0.0 (pinned spec SHA-256
-//! 0c7eafdb8baac39ddfdab53e82c8053868bbbb2a289f9ee856524dcbef41a5c7).
-//! Deserialize for validation, but forward the original JSON: Option<T> cannot preserve
-//! explicit null, and JSON Schema values must never be reserialized through lossy models.
+// Exa OpenAPI 2.0.0 (https://exa.ai/docs/exa-spec.yaml), pinned spec SHA-256
+// 0c7eafdb8baac39ddfdab53e82c8053868bbbb2a289f9ee856524dcbef41a5c7.
+// Handwritten: generated models lost nested outputSchema properties and refused new fields in replies.
+// Check with these, then send the original JSON, because Option<T> loses an explicit null.
 #![allow(dead_code)] // Wire fields are inspected by serde; only cross-field constraints are read here.
 
 use serde::Deserialize;
